@@ -296,6 +296,29 @@ class DefaultSourceSuite
     DefaultSourceStaticUtils.lastFiveExecutionRules.clear()
   }
 
+  test("HBASE-30586 row-key intersection retains points from either side") {
+    val left = "(KEY_FIELD < 'get2' OR KEY_FIELD = 'get5')"
+    val right = "(KEY_FIELD > 'get4' OR KEY_FIELD = 'get1')"
+    Seq(s"$left AND $right", s"$right AND $left").foreach {
+      predicate =>
+        val keys = sqlContext
+          .sql(s"SELECT KEY_FIELD FROM hbaseTable1 WHERE $predicate")
+          .collect()
+          .map(_.getString(0))
+          .sorted
+        assert(keys.toSeq == Seq("get1", "get5"), predicate)
+    }
+  }
+
+  test("HBASE-30586 a disjoint row-key intersection returns no rows") {
+    val result = sqlContext
+      .sql("SELECT KEY_FIELD FROM hbaseTable1 WHERE KEY_FIELD = 'get1' AND KEY_FIELD > 'get4'")
+    assert(result.rdd.getNumPartitions == 0)
+    assert(result.collect().isEmpty)
+    val filter = DefaultSourceStaticUtils.lastFiveExecutionRules.poll().rowKeyFilter
+    assert(filter.points.isEmpty && filter.ranges.isEmpty)
+  }
+
   test("HBASE-30509 row-key unions read each row once across regions and Get batches") {
 
     val rowKeyTable = TableName.valueOf("row_key_union")

@@ -203,37 +203,30 @@ class RowKeyFilter(
 
   def mergeIntersect(other: RowKeyFilter): RowKeyFilter = {
     val survivingPoints = new ListBuffer[Array[Byte]]()
-    val didntSurviveFirstPassPoints = new ListBuffer[Array[Byte]]()
-    if (points == null || points.isEmpty) {
-      other.points.foreach(otherP => didntSurviveFirstPassPoints += otherP)
-    } else {
-      points.foreach { p =>
-        if (other.points.exists(Bytes.equals(p, _))) {
-          survivingPoints += p
-        } else {
-          didntSurviveFirstPassPoints += p
+    points.foreach {
+      point =>
+        if (other.points.exists(Bytes.equals(point, _)) ||
+          other.ranges.exists(_.containsPoint(point))) {
+          survivingPoints += point
         }
-      }
+    }
+    other.points.foreach {
+      point =>
+        if (ranges.exists(_.containsPoint(point))) {
+          survivingPoints += point
+        }
     }
 
     val survivingRanges = new ListBuffer[ScanRange]()
-
-    if (ranges.isEmpty) {
-      didntSurviveFirstPassPoints.foreach(p => survivingPoints += p)
-    } else {
-      ranges.foreach { r =>
-        other.ranges.foreach { otherR =>
-          val overLapScanRange = r.getOverLapScanRange(otherR)
-          if (overLapScanRange != null) {
-            survivingRanges += overLapScanRange
-          }
+    ranges.foreach {
+      range =>
+        other.ranges.foreach {
+          otherRange =>
+            val overlap = range.getOverLapScanRange(otherRange)
+            if (overlap != null) {
+              survivingRanges += overlap
+            }
         }
-        didntSurviveFirstPassPoints.foreach { p =>
-          if (r.containsPoint(p)) {
-            survivingPoints += p
-          }
-        }
-      }
     }
     points = survivingPoints
     ranges = survivingRanges
