@@ -29,7 +29,8 @@ import org.apache.avro.SchemaBuilder.BaseTypeBuilder
 import org.apache.avro.SchemaBuilder.FieldAssembler
 import org.apache.avro.SchemaBuilder.FieldDefault
 import org.apache.avro.SchemaBuilder.RecordBuilder
-import org.apache.avro.generic.{GenericData, GenericDatumReader, GenericDatumWriter, GenericRecord}
+import org.apache.avro.generic.{GenericData, GenericDatumReader, GenericDatumWriter, GenericFixed}
+import org.apache.avro.generic.GenericRecord
 import org.apache.avro.generic.GenericData.{Fixed, Record}
 import org.apache.avro.io._
 import org.apache.commons.io.output.ByteArrayOutputStream
@@ -552,17 +553,26 @@ object SchemaConverters {
 
 @InterfaceAudience.Private
 object AvroSerdes {
-  // Handles top-level records, primitives, and nullable unions (e.g. ["null","int"])
+  // Handles top-level records, primitives, and nullable unions (e.g. ["null","int"]).
+  // Top-level primitives, fixed values and enum symbol names are written as raw HBase bytes.
   def serialize(input: Any, schema: Schema): Array[Byte] = {
     schema.getType match {
       case BOOLEAN => Bytes.toBytes(input.asInstanceOf[Boolean])
       case BYTES | FIXED => input match {
         case bytes: Array[Byte] => bytes
+        case fixed: GenericFixed => fixed.bytes()
         case buf: ByteBuffer =>
           val arr = new Array[Byte](buf.remaining)
           buf.get(arr)
           arr
       }
+      case ENUM =>
+        val symbol = input.toString
+        if (!schema.hasEnumSymbol(symbol)) {
+          throw new SchemaConversionException(
+            s"'$symbol' is not a symbol of enum '${schema.getFullName}'")
+        }
+        Bytes.toBytes(symbol)
       case DOUBLE => Bytes.toBytes(input.asInstanceOf[Double])
       case FLOAT => Bytes.toBytes(input.asInstanceOf[Float])
       case INT => Bytes.toBytes(input.asInstanceOf[Int])

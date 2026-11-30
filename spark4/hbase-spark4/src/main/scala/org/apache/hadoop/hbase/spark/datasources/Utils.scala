@@ -33,10 +33,10 @@ import org.apache.yetus.audience.InterfaceAudience
 @InterfaceAudience.Private
 object Utils {
 
-  // AvroSerdes writes top-level primitives as raw HBase bytes, without Avro framing.
-  // Spark 4 also unwraps nullable top-level unions before writing those bytes.
+  // AvroSerdes writes top-level primitives as raw HBase bytes, without Avro framing, and enums
+  // as their symbol names. Spark 4 also unwraps nullable top-level unions before writing them.
   private def usesRawAvroEncoding(schema: Schema): Boolean = schema.getType match {
-    case BOOLEAN | BYTES | FIXED | DOUBLE | FLOAT | INT | LONG | STRING => true
+    case BOOLEAN | BYTES | FIXED | ENUM | DOUBLE | FLOAT | INT | LONG | STRING => true
     case UNION =>
       val types = schema.getTypes
       if (types.size() == 2 && types.get(0).getType == NULL)
