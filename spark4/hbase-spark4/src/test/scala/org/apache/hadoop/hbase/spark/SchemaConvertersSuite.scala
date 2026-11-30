@@ -70,6 +70,23 @@ class SchemaConvertersSuite extends AnyFunSuite {
     assert(result.sameElements(original))
   }
 
+  test("serialize writes top-level FIXED as its raw bytes") {
+    val fixedSchema = SchemaBuilder.fixed("hash4").size(4)
+    val original = Array[Byte](1, 2, 3, 4)
+    val result = AvroSerdes.serialize(new Fixed(fixedSchema, original), fixedSchema)
+    assert(result.sameElements(original))
+  }
+
+  test("serialize writes top-level ENUM as its symbol name") {
+    val enumSchema = SchemaBuilder.enumeration("Color").symbols("RED", "GREEN", "BLUE")
+    val symbol = new GenericData.EnumSymbol(enumSchema, "GREEN")
+    assert(AvroSerdes.serialize(symbol, enumSchema).sameElements(Bytes.toBytes("GREEN")))
+    val ex = intercept[SchemaConversionException] {
+      AvroSerdes.serialize(new GenericData.EnumSymbol(enumSchema, "PINK"), enumSchema)
+    }
+    assert(ex.getMessage.contains("PINK"))
+  }
+
   // --- createConverterToAvroFromInternalRow tests ---
 
   test("FIXED produces GenericData.Fixed") {

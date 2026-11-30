@@ -18,7 +18,10 @@
 package org.apache.hadoop.hbase.spark.datasources
 
 import org.apache.hadoop.hbase.spark.AvroSerdes
+import org.apache.hadoop.hbase.util.Bytes
 import org.apache.spark.sql.Row
+import org.apache.spark.sql.types.StringType
+import org.apache.spark.unsafe.types.UTF8String
 import org.scalatest.funsuite.AnyFunSuite
 
 class UtilsSuite extends AnyFunSuite {
@@ -90,6 +93,34 @@ class UtilsSuite extends AnyFunSuite {
         val bytes = Utils.toBytes(value, field)
         assert(Utils.hbaseFieldToScalaType(field, bytes, 0, bytes.length) == value)
       }
+    }
+  }
+
+  // Mirrors HBaseDataWriter: InternalRow value -> Avro converter -> AvroSerdes.serialize.
+  private def writeAsDataWriter(field: Field, value: Any): Array[Byte] =
+    AvroSerdes.serialize(field.catalystToAvroFromInternalRow(value), field.exeSchema.get)
+
+  private val fixedSchema = """{"type":"fixed","name":"Value","size":3}"""
+  for (schema <- Seq(fixedSchema, s"""["null", $fixedSchema]""")) {
+    test(s"top-level Avro $schema written by the data writer reads back") {
+      val field = Field("value", "cf", "value", avroSchema = Some(schema))
+      val original = Array[Byte](-1, 0, 2)
+      val bytes = writeAsDataWriter(field, original)
+      val actual = Utils
+        .hbaseFieldToScalaType(field, bytes, 0, bytes.length)
+        .asInstanceOf[Array[Byte]]
+      assert(actual.sameElements(original))
+    }
+  }
+
+  private val enumSchema = """{"type":"enum","name":"Color","symbols":["RED","GREEN"]}"""
+  for (schema <- Seq(enumSchema, s"""["null", $enumSchema]""")) {
+    test(s"top-level Avro $schema written by the data writer reads back") {
+      val field = Field("value", "cf", "value", avroSchema = Some(schema))
+      assert(field.dt == StringType)
+      val bytes = writeAsDataWriter(field, UTF8String.fromString("GREEN"))
+      assert(bytes.sameElements(Bytes.toBytes("GREEN")))
+      assert(Utils.hbaseFieldToScalaType(field, bytes, 0, bytes.length) == "GREEN")
     }
   }
 

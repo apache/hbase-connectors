@@ -31,7 +31,8 @@ import org.apache.spark.sql.{Row, SparkSession}
 import org.apache.spark.sql.execution.streaming.MemoryStream
 import org.apache.spark.sql.sources.{EqualTo, Or}
 import org.apache.spark.sql.streaming.Trigger
-import org.apache.spark.sql.types.{DateType, IntegerType, StringType, StructField, StructType}
+import org.apache.spark.sql.types.{BinaryType, DateType, IntegerType, StringType, StructField}
+import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.types.TimestampType
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
@@ -1368,6 +1369,74 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
       connection.close()
     }
   }
+
+  test("write and read top-level Avro enum and fixed fields") {
+    val testTable = TableName.valueOf("test_avro_enum_fixed")
+    val catalog = s"""{
+      |"table":{"namespace":"default", "name":"${testTable.getNameAsString}"},
+      |"rowkey":"key",
+      |"columns":{
+      |"key":{"cf":"rowkey", "col":"key", "type":"string"},
+      |"color":{"cf":"$columnFamily", "col":"color", "avro":"colorSchema"},
+      |"hash":{"cf":"$columnFamily", "col":"hash", "avro":"hashSchema"}
+      |}}""".stripMargin
+    val options = Map(
+      "catalog" -> catalog,
+      "colorSchema" ->
+        """["null", {"type":"enum","name":"Color","symbols":["RED","GREEN","BLUE"]}]""",
+      "hashSchema" -> """{"type":"fixed","name":"Hash","size":2}""",
+      HBaseSparkConf.HBASE_CONFIG_LOCATION -> configFile.getAbsolutePath)
+    val writeSchema = StructType(
+      Seq(
+        StructField("key", StringType),
+        StructField("color", StringType),
+        StructField("hash", BinaryType)))
+    val rows = Seq(
+      Row("row0", "RED", Array[Byte](0, 1)),
+      Row("row1", "BLUE", Array[Byte](-1, 2)),
+      Row("row2", null, Array[Byte](3, 4)))
+    TEST_UTIL.createTable(testTable, Bytes.toBytes(columnFamily))
+    try {
+      spark
+        .createDataFrame(spark.sparkContext.parallelize(rows), writeSchema)
+        .write
+        .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+        .options(options)
+        .mode("append")
+        .save()
+
+      val connection = ConnectionFactory.createConnection(TEST_UTIL.getConfiguration)
+      val table = connection.getTable(testTable)
+      try {
+        val result = table.get(new Get(Bytes.toBytes("row1")))
+        val color = result.getValue(Bytes.toBytes(columnFamily), Bytes.toBytes("color"))
+        val hash = result.getValue(Bytes.toBytes(columnFamily), Bytes.toBytes("hash"))
+        assert(Bytes.toString(color) == "BLUE")
+        assert(hash.sameElements(Array[Byte](-1, 2)))
+      } finally {
+        table.close()
+        connection.close()
+      }
+
+      val actual = spark.read
+        .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+        .options(options)
+        .load()
+        .select("key", "color", "hash")
+        .collect()
+        .sortBy(_.getString(0))
+      assert(
+        actual.map(r => (r.getString(0), r.getString(1))).toSeq ==
+          Seq(("row0", "RED"), ("row1", "BLUE"), ("row2", null)))
+      actual.zip(rows).foreach {
+        case (read, written) =>
+          assert(read.getAs[Array[Byte]](2).sameElements(written.getAs[Array[Byte]](2)))
+      }
+    } finally {
+      TEST_UTIL.deleteTable(testTable)
+    }
+  }
+
   private def checkTypeAwarePredicates(
       name: String,
       dataType: String,
