@@ -24,7 +24,7 @@ Currently, Apache HBase offers a spark integration through the hbase-connectors 
 
 ## Dependencies
 
-Spark 4 module requires spark 4, which in turn relies on JDK17 and scala 2.13 as minimal versions. HBase version should stay in as the 2.6.x. Spark 3 is based on scala 2.12 and doesn’t work with scala 2.13. There are other transitive dependencies changes between the two modules for json4s-jackson, jackson-databind, guava and zookeeper.
+The Spark 4 module requires Spark 4, which requires JDK 17 or newer and Scala 2.13. The HBase version should remain in the 2.6.x series. The existing Spark 3 connector module defaults to Scala 2.12, whose compiled artifacts are binary incompatible with Scala 2.13; Spark 3 itself also supports Scala 2.13. There are also transitive dependency changes between the two modules for json4s-jackson, jackson-databind, guava and zookeeper.
 
 ## Scope
 
@@ -36,7 +36,7 @@ Spark 4 module requires spark 4, which in turn relies on JDK17 and scala 2.13 as
 
 4. Port spark3 module bulkload functionality to spark4 module. This involves bringing the bulkLoad/bulkLoadThinRows functions into spark4 HBaseContext, as well as any helper class and types, such as BulkLoadPartitioner, KeyFamilyQualifier, etc.
 
-5. Implement SparkSQL support in the spark4 module using the DataSource V2 API. The spark3 module uses the deprecated DataSource V1 API (RelationProvider, BaseRelation, PrunedFilteredScan). Spark4 module should use the modern DataSource V2 API, which provides better performance (columnar reads, push-down at the connector level) and a cleaner contract.
+5. Implement SparkSQL support in the spark4 module using the DataSource V2 API. The spark3 module uses the legacy DataSource V1 API (RelationProvider, BaseRelation, PrunedFilteredScan). Spark4 module should use the modern DataSource V2 API, which provides better performance (columnar reads, push-down at the connector level) and a cleaner contract.
 
 6. Add spark4 compatible streaming functionality. The spark3 module offers streaming via the deprecated DStream/StreamingContext API (HBaseDStreamFunctions: hbaseBulkPut, hbaseBulkDelete, hbaseBulkGet, hbaseForeachPartition, hbaseMapPartitions). Spark4 module should use DataSource V2 Structured Streaming. Only streaming sink is part of the scope to provide a declarative, catalog based streaming service, instead of the spark3 DStream approach that requires mapping logic from the client application.
 
@@ -124,7 +124,7 @@ For writes, spark calls DefaultSource.createRelation overloaded implementation f
 
 In Spark 4, DS V1 is deprecated, and so is the SQLContext widely used around the HBaseRelation implementation. In the DS V2 model, the entry point is an implementation of TableProvider, here we defined it as HBaseTableProvider. The provider is instantiated by Spark via the format() method and it calls the provider getTable() method to obtain the Table implementation (HBaseTable). As part of the DS V2 Table contract, HBaseTable implements the newScanBuilder/newWriteBuilder.
 
-For reads, the HBaseScanBuilder defines auxiliary methods Spark uses in the query plan stage, like defining what columns should be pruned and translating SQL filters to HBase filters. The HBaseScan produced by the builder is used to generate RowKeyFilters, then it delegates partition planning to HBaseBatch. Based on the row key filters generated previously, HBaseBatch finds out which regions need to be read and map it into HBaseInputPartition instances. Each HBaseInputPartition creates a HBasePartitionReader, which is where the actual hbase scan executes (in parallel, as a spark executor).
+For reads, the HBaseScanBuilder defines auxiliary methods Spark uses in the query plan stage, like defining what columns should be pruned and translating SQL filters to HBase filters. The HBaseScan produced by the builder is used to generate RowKeyFilters, then it delegates partition planning to HBaseBatch. Based on the row key filters generated previously, HBaseBatch finds out which regions need to be read and maps them into HBaseInputPartition instances containing serializable partition metadata. HBaseBatch.createReaderFactory supplies an HBasePartitionReaderFactory, whose createReader method creates an HBasePartitionReader for each input partition on an executor. The readers perform the actual HBase reads in parallel Spark tasks.
 
 ![Spark 4 DS V2 Read Sequence](images/spark4-dsv2-read-sequence.png)
 
