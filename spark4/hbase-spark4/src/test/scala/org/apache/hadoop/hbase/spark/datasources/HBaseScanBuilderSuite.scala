@@ -34,11 +34,12 @@ class HBaseScanBuilderSuite extends AnyFunSuite {
                     |}
                     |}""".stripMargin
 
-  val schema = StructType(Seq(
-    StructField("key", StringType),
-    StructField("name", StringType),
-    StructField("age", IntegerType),
-    StructField("salary", DoubleType)))
+  val schema = StructType(
+    Seq(
+      StructField("key", StringType),
+      StructField("name", StringType),
+      StructField("age", IntegerType),
+      StructField("salary", DoubleType)))
 
   val properties = Map(HBaseTableCatalog.tableCatalog -> catalog)
 
@@ -228,10 +229,8 @@ class HBaseScanBuilderSuite extends AnyFunSuite {
 
   test("mixed supported and unsupported filters are separated") {
     val builder = newBuilder()
-    val filters = Array[Filter](
-      EqualTo("name", "Alice"),
-      EqualTo("unknown", "value"),
-      GreaterThan("age", 20))
+    val filters =
+      Array[Filter](EqualTo("name", "Alice"), EqualTo("unknown", "value"), GreaterThan("age", 20))
     val unsupported = builder.pushFilters(filters)
     assert(unsupported.length == 1)
     assert(unsupported(0) == EqualTo("unknown", "value"))

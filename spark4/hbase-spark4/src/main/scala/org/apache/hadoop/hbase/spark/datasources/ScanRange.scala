@@ -188,15 +188,17 @@ class RowKeyFilter(
   def mergeUnion(other: RowKeyFilter): RowKeyFilter = {
     other.points.foreach(p => points += p)
 
-    other.ranges.foreach { otherR =>
-      var doesOverLap = false
-      ranges.foreach { r =>
-        if (r.getOverLapScanRange(otherR) != null) {
-          r.mergeUnion(otherR)
-          doesOverLap = true
+    other.ranges.foreach {
+      otherR =>
+        var doesOverLap = false
+        ranges.foreach {
+          r =>
+            if (r.getOverLapScanRange(otherR) != null) {
+              r.mergeUnion(otherR)
+              doesOverLap = true
+            }
         }
-      }
-      if (!doesOverLap) ranges += otherR
+        if (!doesOverLap) ranges += otherR
     }
     this
   }
@@ -207,12 +209,13 @@ class RowKeyFilter(
     if (points == null || points.isEmpty) {
       other.points.foreach(otherP => didntSurviveFirstPassPoints += otherP)
     } else {
-      points.foreach { p =>
-        if (other.points.exists(Bytes.equals(p, _))) {
-          survivingPoints += p
-        } else {
-          didntSurviveFirstPassPoints += p
-        }
+      points.foreach {
+        p =>
+          if (other.points.exists(Bytes.equals(p, _))) {
+            survivingPoints += p
+          } else {
+            didntSurviveFirstPassPoints += p
+          }
       }
     }
 
@@ -221,18 +224,21 @@ class RowKeyFilter(
     if (ranges.isEmpty) {
       didntSurviveFirstPassPoints.foreach(p => survivingPoints += p)
     } else {
-      ranges.foreach { r =>
-        other.ranges.foreach { otherR =>
-          val overLapScanRange = r.getOverLapScanRange(otherR)
-          if (overLapScanRange != null) {
-            survivingRanges += overLapScanRange
+      ranges.foreach {
+        r =>
+          other.ranges.foreach {
+            otherR =>
+              val overLapScanRange = r.getOverLapScanRange(otherR)
+              if (overLapScanRange != null) {
+                survivingRanges += overLapScanRange
+              }
           }
-        }
-        didntSurviveFirstPassPoints.foreach { p =>
-          if (r.containsPoint(p)) {
-            survivingPoints += p
+          didntSurviveFirstPassPoints.foreach {
+            p =>
+              if (r.containsPoint(p)) {
+                survivingPoints += p
+              }
           }
-        }
       }
     }
     points = survivingPoints
@@ -244,17 +250,19 @@ class RowKeyFilter(
     val strBuilder = new StringBuilder
     strBuilder.append("(points:(")
     var isFirst = true
-    points.foreach { p =>
-      if (isFirst) isFirst = false
-      else strBuilder.append(",")
-      strBuilder.append(Bytes.toString(p))
+    points.foreach {
+      p =>
+        if (isFirst) isFirst = false
+        else strBuilder.append(",")
+        strBuilder.append(Bytes.toString(p))
     }
     strBuilder.append("),ranges:")
     isFirst = true
-    ranges.foreach { r =>
-      if (isFirst) isFirst = false
-      else strBuilder.append(",")
-      strBuilder.append(r)
+    ranges.foreach {
+      r =>
+        if (isFirst) isFirst = false
+        else strBuilder.append(",")
+        strBuilder.append(r)
     }
     strBuilder.append("))")
     strBuilder.toString()
