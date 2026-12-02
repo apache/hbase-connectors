@@ -258,25 +258,16 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
    *
    * @param tableName the name of the HBase table to scan
    * @param scan      the Scan object defining the read parameters
-   * @param columns   ordered sequence of column qualifiers to extract from each row
-   * @return          RDD[Row] with one field per column (null if a column is absent in a result)
+   * @param columns   ordered sequence of column qualifiers to extract from each row. Each value is
+   *                  the latest version read by the scan; if several families hold the qualifier,
+   *                  it comes from the first family in sort order
+   * @return          RDD[Row] with one field per column (null if a column is absent in a result).
+   *                  Results without cells, such as cursor results, produce no Row
    */
   def hbaseRDDAsRows(tableName: String, scan: Scan, columns: Seq[String]): RDD[Row] = {
     val rdd = buildNewHBaseRDD(TableName.valueOf(tableName), scan)
     val cols = columns.toArray
-    rdd.map {
-      case (_, result) =>
-        val cells = result.listCells()
-        val values = new java.util.HashMap[String, String](cells.size())
-        val iter = cells.iterator()
-        while (iter.hasNext) {
-          val cell = iter.next()
-          values.put(
-            Bytes.toString(CellUtil.cloneQualifier(cell)),
-            Bytes.toString(CellUtil.cloneValue(cell)))
-        }
-        Row.fromSeq(cols.map(col => values.get(col): Any))
-    }
+    rdd.flatMap { case (_, result) => HBaseContext.resultToRow(result, cols) }
   }
 
   private def hbaseForeachPartition[T](
@@ -951,6 +942,26 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
       }
     }
     tmpHdfsConfiguration
+  }
+}
+
+private[spark] object HBaseContext {
+
+  /** Converts a Result into a Row for [[HBaseContext#hbaseRDDAsRows]]. */
+  def resultToRow(result: Result, columns: Array[String]): Option[Row] = {
+    // Cursor results (Scan#setNeedCursorResult) mark scan progress and carry no cells.
+    if (result.isEmpty) return None
+    val values = new java.util.HashMap[String, String](columns.length)
+    // Cells are sorted by family, then qualifier, then newest version first, so the first cell
+    // seen for a qualifier holds its latest version in the first family that has it.
+    result.rawCells().foreach {
+      cell =>
+        val qualifier = Bytes.toString(CellUtil.cloneQualifier(cell))
+        if (!values.containsKey(qualifier) && columns.contains(qualifier)) {
+          values.put(qualifier, Bytes.toString(CellUtil.cloneValue(cell)))
+        }
+    }
+    Some(Row.fromSeq(columns.map(col => values.get(col): Any)))
   }
 }
 
