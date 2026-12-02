@@ -31,7 +31,7 @@ class HBaseContextResultToRowSuite extends AnyFunSuite {
     new KeyValue(row, Bytes.toBytes(family), Bytes.toBytes(qualifier), ts, Bytes.toBytes(value))
 
   test("empty results produce no row") {
-    val project = HBaseContext.resultToRow(Seq("a"))
+    val project = HBaseContextRows.resultToRow(Seq("a"))
     assert(project(Result.EMPTY_RESULT).isEmpty)
     assert(project(Result.create(Array.empty[Cell])).isEmpty)
   }
@@ -39,13 +39,13 @@ class HBaseContextResultToRowSuite extends AnyFunSuite {
   test("cursor results produce no row") {
     val cursor = Result.createCursorResult(ClientUtil.createCursor(row))
     assert(cursor.isCursor)
-    assert(HBaseContext.resultToRow(Seq("a"))(cursor).isEmpty)
+    assert(HBaseContextRows.resultToRow(Seq("a"))(cursor).isEmpty)
   }
 
   test("columns are returned in the requested order with nulls for missing ones") {
     val result = Result.create(Array(cell("c", "a", 1L, "va"), cell("c", "b", 1L, "vb")))
     assert(
-      HBaseContext.resultToRow(Seq("b", "missing", "a"))(result) ==
+      HBaseContextRows.resultToRow(Seq("b", "missing", "a"))(result) ==
         Some(Row("vb", null, "va")))
   }
 
@@ -53,13 +53,13 @@ class HBaseContextResultToRowSuite extends AnyFunSuite {
     // Result cells are ordered newest version first.
     val result = Result.create(
       Array(cell("c", "a", 3L, "newest"), cell("c", "a", 2L, "middle"), cell("c", "a", 1L, "old")))
-    assert(HBaseContext.resultToRow(Seq("a"))(result) == Some(Row("newest")))
+    assert(HBaseContextRows.resultToRow(Seq("a"))(result) == Some(Row("newest")))
   }
 
   test("a requested qualifier in several families is ambiguous") {
     val result = Result.create(
       Array(cell("c1", "a", 1L, "fromC1"), cell("c1", "b", 1L, "b"), cell("c2", "a", 5L, "fromC2")))
-    val project = HBaseContext.resultToRow(Seq("a", "b"))
+    val project = HBaseContextRows.resultToRow(Seq("a", "b"))
     val error = intercept[IllegalArgumentException](project(result))
     assert(error.getMessage.contains("Ambiguous qualifier 'a' in families 'c1' and 'c2'"))
   }
