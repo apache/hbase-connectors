@@ -20,6 +20,7 @@ package org.apache.hadoop.hbase.spark.datasources
 import org.apache.hadoop.hbase.spark.AvroSerdes
 import org.apache.hadoop.hbase.util.Bytes
 import org.apache.spark.sql.Row
+import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.types.StringType
 import org.apache.spark.unsafe.types.UTF8String
 import org.scalatest.funsuite.AnyFunSuite
@@ -122,6 +123,25 @@ class UtilsSuite extends AnyFunSuite {
       assert(bytes.sameElements(Bytes.toBytes("GREEN")))
       assert(Utils.hbaseFieldToScalaType(field, bytes, 0, bytes.length) == "GREEN")
     }
+  }
+
+  private val recordSchema =
+    """{"type":"record","name":"Value","fields":[{"name":"name","type":"string"}]}"""
+  for (schema <- Seq(s"""["null", $recordSchema]""", s"""[$recordSchema, "null"]""")) {
+    test(s"nullable Avro record $schema written by the data writer reads back") {
+      val field = Field("value", "cf", "value", avroSchema = Some(schema))
+      val bytes = writeAsDataWriter(field, InternalRow(UTF8String.fromString("hello")))
+      assert(Utils.hbaseFieldToScalaType(field, bytes, 0, bytes.length) == Row("hello"))
+    }
+  }
+
+  test("single-branch Avro union written by the data writer reads back") {
+    // The catalog needs "type": converting ["int"] to a Spark type is not supported.
+    val field =
+      Field("value", "cf", "value", sType = Some("int"), avroSchema = Some("""["int"]"""))
+    val bytes = writeAsDataWriter(field, 100)
+    assert(bytes.sameElements(Bytes.toBytes(100)))
+    assert(Utils.hbaseFieldToScalaType(field, bytes, 0, bytes.length) == 100)
   }
 
 }
