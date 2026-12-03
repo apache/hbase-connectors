@@ -47,9 +47,21 @@ class SchemaConvertersSuite extends AnyFunSuite {
     val record = new GenericData.Record(recordSchema)
     record.put("name", "hello")
 
+    // No union index is written, so the bytes decode with the record schema only.
     val bytes = AvroSerdes.serialize(record, unionSchema)
     val deserialized = AvroSerdes.deserialize(bytes, recordSchema)
     assert(deserialized.get("name").toString == "hello")
+  }
+
+  test("valueSchema resolves unions with a single non-null branch only") {
+    val int = Schema.create(Schema.Type.INT)
+    val nul = Schema.create(Schema.Type.NULL)
+    val string = Schema.create(Schema.Type.STRING)
+    val resolved =
+      Seq(Schema.createUnion(nul, int), Schema.createUnion(int, nul), Schema.createUnion(int), int)
+    resolved.foreach(schema => assert(AvroSerdes.valueSchema(schema) == int))
+    val unchanged = Seq(Schema.createUnion(int, string), Schema.createUnion(nul, int, string))
+    unchanged.foreach(schema => assert(AvroSerdes.valueSchema(schema) eq schema))
   }
 
   test("serialize rejects multi-branch union") {

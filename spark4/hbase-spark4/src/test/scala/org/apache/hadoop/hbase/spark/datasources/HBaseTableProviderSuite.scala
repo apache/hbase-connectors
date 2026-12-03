@@ -1392,6 +1392,73 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
     }
   }
 
+  test("write and read a nullable top-level Avro record field") {
+    val testTable = TableName.valueOf("test_avro_nullable_record")
+    val catalog = s"""{
+      |"table":{"namespace":"default", "name":"${testTable.getNameAsString}"},
+      |"rowkey":"key",
+      |"columns":{
+      |"key":{"cf":"rowkey", "col":"key", "type":"string"},
+      |"id":{"cf":"$columnFamily", "col":"id", "type":"string"},
+      |"person":{"cf":"$columnFamily", "col":"person", "avro":"personSchema"}
+      |}}""".stripMargin
+    val personSchema =
+      """{"type":"record","name":"Person","fields":[""" +
+        """{"name":"name","type":"string"},{"name":"age","type":"int"}]}"""
+    val options = Map(
+      "catalog" -> catalog,
+      "personSchema" -> s"""["null", $personSchema]""",
+      HBaseSparkConf.HBASE_CONFIG_LOCATION -> configFile.getAbsolutePath)
+    val personType = StructType(
+      Seq(
+        StructField("name", StringType, nullable = false),
+        StructField("age", IntegerType, nullable = false)))
+    val writeSchema = StructType(
+      Seq(
+        StructField("key", StringType),
+        StructField("id", StringType),
+        StructField("person", personType)))
+    val rows = Seq(
+      Row("row0", "id0", Row("alice", 30)),
+      Row("row1", "id1", null),
+      Row("row2", "id2", Row("bob", 41)))
+    TEST_UTIL.createTable(testTable, Bytes.toBytes(columnFamily))
+    try {
+      spark
+        .createDataFrame(spark.sparkContext.parallelize(rows), writeSchema)
+        .write
+        .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+        .options(options)
+        .mode("append")
+        .save()
+
+      // The union index is not stored: the cell holds the record's Avro encoding.
+      val connection = ConnectionFactory.createConnection(TEST_UTIL.getConfiguration)
+      val table = connection.getTable(testTable)
+      try {
+        val result = table.get(new Get(Bytes.toBytes("row2")))
+        val person = result.getValue(Bytes.toBytes(columnFamily), Bytes.toBytes("person"))
+        val record = AvroSerdes.deserialize(person, new Schema.Parser().parse(personSchema))
+        assert(record.get("name").toString == "bob")
+        assert(record.get("age") == 41)
+      } finally {
+        table.close()
+        connection.close()
+      }
+
+      val actual = spark.read
+        .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+        .options(options)
+        .load()
+        .select("key", "id", "person")
+        .collect()
+        .sortBy(_.getString(0))
+      assert(actual.toSeq == rows)
+    } finally {
+      TEST_UTIL.deleteTable(testTable)
+    }
+  }
+
   private def checkTypeAwarePredicates(
       name: String,
       dataType: String,
