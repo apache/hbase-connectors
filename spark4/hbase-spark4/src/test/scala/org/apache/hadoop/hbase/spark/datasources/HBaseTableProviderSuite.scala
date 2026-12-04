@@ -349,6 +349,17 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
     assert(row.getAs[String]("key") == "row005")
   }
 
+  test("HBASE-30586 row-key intersection retains points from either side") {
+    val frame = loadTable()
+    val left = "(key < 'row004' OR key = 'row010')"
+    val right = "(key > 'row008' OR key = 'row002')"
+    Seq(s"$left AND $right", s"$right AND $left").foreach {
+      predicate =>
+        val keys = frame.filter(predicate).select("key").collect().map(_.getString(0)).sorted
+        assert(keys.toSeq == Seq("row002", "row010"), predicate)
+    }
+  }
+
   test("HBASE-30509 row-key unions read each row once across regions and Get batches") {
 
     val rowKeyTable = TableName.valueOf("row_key_union")
