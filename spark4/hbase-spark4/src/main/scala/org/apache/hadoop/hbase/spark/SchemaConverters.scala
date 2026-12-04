@@ -29,7 +29,8 @@ import org.apache.avro.SchemaBuilder.BaseTypeBuilder
 import org.apache.avro.SchemaBuilder.FieldAssembler
 import org.apache.avro.SchemaBuilder.FieldDefault
 import org.apache.avro.SchemaBuilder.RecordBuilder
-import org.apache.avro.generic.{GenericData, GenericDatumReader, GenericDatumWriter, GenericRecord}
+import org.apache.avro.generic.{GenericData, GenericDatumReader, GenericDatumWriter, GenericFixed}
+import org.apache.avro.generic.GenericRecord
 import org.apache.avro.generic.GenericData.{Fixed, Record}
 import org.apache.avro.io._
 import org.apache.commons.io.output.ByteArrayOutputStream
@@ -428,12 +429,7 @@ object SchemaConverters {
   def createConverterToAvroFromInternalRow(
       dataType: DataType,
       avroSchema: Schema): (Any) => Any = {
-    val resolvedSchema = avroSchema.getType match {
-      case UNION =>
-        val nonNull = avroSchema.getTypes.asScala.filterNot(_.getType == NULL)
-        if (nonNull.size == 1) nonNull.head else avroSchema
-      case _ => avroSchema
-    }
+    val resolvedSchema = AvroSerdes.valueSchema(avroSchema)
     dataType match {
       case BinaryType =>
         resolvedSchema.getType match {
@@ -552,17 +548,39 @@ object SchemaConverters {
 
 @InterfaceAudience.Private
 object AvroSerdes {
-  // Handles top-level records, primitives, and nullable unions (e.g. ["null","int"])
+
+  /**
+   * The schema a top-level value is encoded with: the only non-null branch of a union such as
+   * ["null", "int"] or ["int"], or the schema itself otherwise. Writers and readers must both
+   * use it, since the union index is not stored.
+   */
+  def valueSchema(schema: Schema): Schema = schema.getType match {
+    case UNION =>
+      val nonNull = schema.getTypes.asScala.filterNot(_.getType == NULL)
+      if (nonNull.size == 1) nonNull.head else schema
+    case _ => schema
+  }
+
+  // Handles top-level records, primitives, and nullable unions (e.g. ["null","int"]).
+  // Top-level primitives, fixed values and enum symbol names are written as raw HBase bytes.
   def serialize(input: Any, schema: Schema): Array[Byte] = {
     schema.getType match {
       case BOOLEAN => Bytes.toBytes(input.asInstanceOf[Boolean])
       case BYTES | FIXED => input match {
         case bytes: Array[Byte] => bytes
+        case fixed: GenericFixed => fixed.bytes()
         case buf: ByteBuffer =>
           val arr = new Array[Byte](buf.remaining)
           buf.get(arr)
           arr
       }
+      case ENUM =>
+        val symbol = input.toString
+        if (!schema.hasEnumSymbol(symbol)) {
+          throw new SchemaConversionException(
+            s"'$symbol' is not a symbol of enum '${schema.getFullName}'")
+        }
+        Bytes.toBytes(symbol)
       case DOUBLE => Bytes.toBytes(input.asInstanceOf[Double])
       case FLOAT => Bytes.toBytes(input.asInstanceOf[Float])
       case INT => Bytes.toBytes(input.asInstanceOf[Int])
@@ -576,9 +594,9 @@ object AvroSerdes {
         writer2.write(gr, encoder2)
         bao2.toByteArray()
       case UNION =>
-        val nonNull = schema.getTypes.asScala.filterNot(_.getType == NULL)
-        if (nonNull.size == 1) {
-          serialize(input, nonNull.head)
+        val branch = valueSchema(schema)
+        if (branch.getType != UNION) {
+          serialize(input, branch)
         } else {
           throw new UnsupportedOperationException(
             s"Top-level union with more than one non-null branch is not supported: " +
