@@ -35,7 +35,8 @@ import org.apache.yetus.audience.InterfaceAudience
  * @param properties
  */
 @InterfaceAudience.Private
-class HBaseWriteBuilder(schema: StructType, properties: Map[String, String]) extends WriteBuilder {
+class HBaseWriteBuilder(schema: StructType, properties: Map[String, String])
+    extends WriteBuilder {
 
   override def buildForBatch(): BatchWrite = {
     new HBaseBatchWrite(schema, properties)

@@ -54,8 +54,7 @@ class HBaseStreamingWrite(schema: StructType, properties: Map[String, String])
   override def createStreamingWriterFactory(info: PhysicalWriteInfo): StreamingDataWriterFactory = {
     val hadoopConf = SparkSession.active.sparkContext.hadoopConfiguration
     val hbaseConf = HBaseConfiguration.create(hadoopConf)
-    properties
-      .get(HBaseSparkConf.HBASE_CONFIG_LOCATION)
+    properties.get(HBaseSparkConf.HBASE_CONFIG_LOCATION)
       .foreach(_.split(",").foreach(r => hbaseConf.addResource(new Path(r))))
     val wrappedConf = new SerializableConfiguration(hbaseConf)
 
@@ -75,9 +74,8 @@ class HBaseStreamingWrite(schema: StructType, properties: Map[String, String])
       .getOrElse(0)
 
     if (numReg <= 3) {
-      logInfo(
-        s"${HBaseTableCatalog.newTable} is not defined or no larger than 3, " +
-          "skip the create table")
+      logInfo(s"${HBaseTableCatalog.newTable} is not defined or no larger than 3, " +
+        "skip the create table")
       return
     }
 
@@ -88,8 +86,7 @@ class HBaseStreamingWrite(schema: StructType, properties: Map[String, String])
 
     val hadoopConf = SparkSession.active.sparkContext.hadoopConfiguration
     val conf = HBaseConfiguration.create(hadoopConf)
-    properties
-      .get(HBaseSparkConf.HBASE_CONFIG_LOCATION)
+    properties.get(HBaseSparkConf.HBASE_CONFIG_LOCATION)
       .foreach(_.split(",").foreach(r => conf.addResource(new Path(r))))
 
     val tName = TableName.valueOf(s"${catalog.namespace}:${catalog.name}")
@@ -98,11 +95,10 @@ class HBaseStreamingWrite(schema: StructType, properties: Map[String, String])
     try {
       if (!admin.tableExists(tName)) {
         val tableDescBuilder = TableDescriptorBuilder.newBuilder(tName)
-        catalog.getColumnFamilies.foreach {
-          cf =>
-            logDebug(s"add family $cf to $tName")
-            tableDescBuilder.setColumnFamily(
-              ColumnFamilyDescriptorBuilder.newBuilder(Bytes.toBytes(cf)).build())
+        catalog.getColumnFamilies.foreach { cf =>
+          logDebug(s"add family $cf to $tName")
+          tableDescBuilder.setColumnFamily(
+            ColumnFamilyDescriptorBuilder.newBuilder(Bytes.toBytes(cf)).build())
         }
         val splitKeys = Bytes.split(startKey, endKey, numReg)
         admin.createTable(tableDescBuilder.build(), splitKeys)

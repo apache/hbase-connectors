@@ -47,53 +47,49 @@ object Range {
 @InterfaceAudience.Private
 object Ranges {
   def and(r: Range, rs: Seq[Range]): Seq[Range] = {
-    rs.flatMap {
-      s =>
-        val lower = s.lower
-          .map {
-            x =>
-              r.lower
-                .map {
-                  y =>
-                    if (ord.compare(x.b, y.b) < 0) {
-                      Some(y)
-                    } else {
-                      Some(x)
-                    }
-                }
-                .getOrElse(Some(x))
-          }
-          .getOrElse(r.lower)
-
-        val upper = s.upper
-          .map {
-            x =>
-              r.upper
-                .map {
-                  y =>
-                    if (ord.compare(x.b, y.b) >= 0) {
-                      Some(y)
-                    } else {
-                      Some(x)
-                    }
-                }
-                .getOrElse(Some(x))
-          }
-          .getOrElse(r.upper)
-
-        val c = lower
-          .map {
-            x =>
-              upper
-                .map { y => ord.compare(x.b, y.b) }
-                .getOrElse(-1)
-          }
-          .getOrElse(-1)
-        if (c < 0 || (c == 0 && lower.exists(_.inc) && upper.exists(_.inc))) {
-          Some(Range(lower, upper))
-        } else {
-          None
+    rs.flatMap { s =>
+      val lower = s.lower
+        .map { x =>
+          r.lower
+            .map { y =>
+              if (ord.compare(x.b, y.b) < 0) {
+                Some(y)
+              } else {
+                Some(x)
+              }
+            }
+            .getOrElse(Some(x))
         }
+        .getOrElse(r.lower)
+
+      val upper = s.upper
+        .map { x =>
+          r.upper
+            .map { y =>
+              if (ord.compare(x.b, y.b) >= 0) {
+                Some(y)
+              } else {
+                Some(x)
+              }
+            }
+            .getOrElse(Some(x))
+        }
+        .getOrElse(r.upper)
+
+      val c = lower
+        .map { x =>
+          upper
+            .map { y =>
+              ord.compare(x.b, y.b)
+            }
+            .getOrElse(-1)
+        }
+        .getOrElse(-1)
+      if (c < 0 || (c == 0 && lower.exists(_.inc) && upper.exists(_.inc))) {
+        Some(Range(lower, upper))
+      } else {
+        None
+      }
     }
   }
 }
@@ -101,21 +97,20 @@ object Ranges {
 @InterfaceAudience.Private
 object Points {
   def and(r: Range, ps: Seq[Array[Byte]]): Seq[Array[Byte]] = {
-    ps.flatMap {
-      p =>
-        if (ord.compare(r.lower.get.b, p) <= 0) {
-          if (r.upper.isDefined) {
-            if (ord.compare(r.upper.get.b, p) > 0) {
-              Some(p)
-            } else {
-              None
-            }
-          } else {
+    ps.flatMap { p =>
+      if (ord.compare(r.lower.get.b, p) <= 0) {
+        if (r.upper.isDefined) {
+          if (ord.compare(r.upper.get.b, p) > 0) {
             Some(p)
+          } else {
+            None
           }
         } else {
-          None
+          Some(p)
         }
+      } else {
+        None
+      }
     }
   }
 }

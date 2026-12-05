@@ -78,10 +78,9 @@ object SchemaConverters {
       case ENUM => SchemaType(StringType, nullable = false)
 
       case RECORD =>
-        val fields = avroSchema.getFields.asScala.map {
-          f =>
-            val schemaType = toSqlType(f.schema())
-            StructField(f.name, schemaType.dataType, schemaType.nullable)
+        val fields = avroSchema.getFields.asScala.map { f =>
+          val schemaType = toSqlType(f.schema())
+          StructField(f.name, schemaType.dataType, schemaType.nullable)
         }
         SchemaType(StructType(fields.toSeq), nullable = false)
 
@@ -131,19 +130,18 @@ object SchemaConverters {
       schemaBuilder: RecordBuilder[T],
       recordNamespace: String): T = {
     val fieldsAssembler: FieldAssembler[T] = schemaBuilder.fields()
-    structType.fields.foreach {
-      field =>
-        val newField = fieldsAssembler.name(field.name).`type`()
+    structType.fields.foreach { field =>
+      val newField = fieldsAssembler.name(field.name).`type`()
 
-        if (field.nullable) {
-          convertFieldTypeToAvro(
-            field.dataType,
-            newField.nullable(),
-            field.name,
-            recordNamespace).noDefault
-        } else {
-          convertFieldTypeToAvro(field.dataType, newField, field.name, recordNamespace).noDefault
-        }
+      if (field.nullable) {
+        convertFieldTypeToAvro(
+          field.dataType,
+          newField.nullable(),
+          field.name,
+          recordNamespace).noDefault
+      } else {
+        convertFieldTypeToAvro(field.dataType, newField, field.name, recordNamespace).noDefault
+      }
     }
     fieldsAssembler.endRecord()
   }
@@ -427,7 +425,9 @@ object SchemaConverters {
    * which causes GenericDatumWriter to reject the record when serializing against the original
    * schema.
    */
-  def createConverterToAvroFromInternalRow(dataType: DataType, avroSchema: Schema): (Any) => Any = {
+  def createConverterToAvroFromInternalRow(
+      dataType: DataType,
+      avroSchema: Schema): (Any) => Any = {
     val resolvedSchema = avroSchema.getType match {
       case UNION =>
         val nonNull = avroSchema.getTypes.asScala.filterNot(_.getType == NULL)
@@ -463,10 +463,10 @@ object SchemaConverters {
           case ENUM =>
             (item: Any) =>
               if (item == null) null
-              else
-                new GenericData.EnumSymbol(resolvedSchema, item.asInstanceOf[UTF8String].toString)
+              else new GenericData.EnumSymbol(resolvedSchema, item.asInstanceOf[UTF8String].toString)
           case _ =>
-            (item: Any) => if (item == null) null else item.asInstanceOf[UTF8String].toString
+            (item: Any) =>
+              if (item == null) null else item.asInstanceOf[UTF8String].toString
         }
       case _: DecimalType => (item: Any) => if (item == null) null else item.toString
       case TimestampType =>
@@ -513,15 +513,14 @@ object SchemaConverters {
           }
         }
       case structType: StructType =>
-        val fieldConverters = structType.fields.map {
-          field =>
-            val avroField = resolvedSchema.getField(field.name)
-            if (avroField == null) {
-              throw new SchemaConversionException(
-                s"Spark field '${field.name}' not found in Avro schema " +
-                  s"'${resolvedSchema.getFullName}'")
-            }
-            createConverterToAvroFromInternalRow(field.dataType, avroField.schema())
+        val fieldConverters = structType.fields.map { field =>
+          val avroField = resolvedSchema.getField(field.name)
+          if (avroField == null) {
+            throw new SchemaConversionException(
+              s"Spark field '${field.name}' not found in Avro schema " +
+                s"'${resolvedSchema.getFullName}'")
+          }
+          createConverterToAvroFromInternalRow(field.dataType, avroField.schema())
         }
         (item: Any) => {
           if (item == null) {
@@ -544,7 +543,8 @@ object SchemaConverters {
           }
         }
       case other =>
-        throw new UnsupportedOperationException(s"Cannot convert Spark type $other to Avro")
+        throw new UnsupportedOperationException(
+          s"Cannot convert Spark type $other to Avro")
     }
   }
 
@@ -556,14 +556,13 @@ object AvroSerdes {
   def serialize(input: Any, schema: Schema): Array[Byte] = {
     schema.getType match {
       case BOOLEAN => Bytes.toBytes(input.asInstanceOf[Boolean])
-      case BYTES | FIXED =>
-        input match {
-          case bytes: Array[Byte] => bytes
-          case buf: ByteBuffer =>
-            val arr = new Array[Byte](buf.remaining)
-            buf.get(arr)
-            arr
-        }
+      case BYTES | FIXED => input match {
+        case bytes: Array[Byte] => bytes
+        case buf: ByteBuffer =>
+          val arr = new Array[Byte](buf.remaining)
+          buf.get(arr)
+          arr
+      }
       case DOUBLE => Bytes.toBytes(input.asInstanceOf[Double])
       case FLOAT => Bytes.toBytes(input.asInstanceOf[Float])
       case INT => Bytes.toBytes(input.asInstanceOf[Int])
@@ -585,9 +584,8 @@ object AvroSerdes {
             s"Top-level union with more than one non-null branch is not supported: " +
               s"${schema.getTypes.asScala.map(_.getType).mkString(", ")}")
         }
-      case _ =>
-        throw new UnsupportedOperationException(
-          s"Unsupported Avro type for serialization: ${schema.getType}")
+      case _ => throw new UnsupportedOperationException(
+        s"Unsupported Avro type for serialization: ${schema.getType}")
     }
   }
 

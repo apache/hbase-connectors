@@ -58,7 +58,9 @@ class HBaseDataWriter(
   private val timestamp = properties.get(HBaseSparkConf.TIMESTAMP).map(_.toLong)
 
   private val rkFields = catalog.getRowKey
-  private val rkIdxedFields = rkFields.map { f => (schema.fieldIndex(f.colName), f) }
+  private val rkIdxedFields = rkFields.map { f =>
+    (schema.fieldIndex(f.colName), f)
+  }
   private val isCompositeKey = rkIdxedFields.length > 1
   private val colIdxedFields = schema.fieldNames
     .filter(name => !rkFields.map(_.colName).contains(name))
@@ -75,12 +77,11 @@ class HBaseDataWriter(
     val rowKeyBytes = buildRowKey(record)
     val put = timestamp.fold(new Put(rowKeyBytes))(new Put(rowKeyBytes, _))
 
-    colIdxedFields.foreach {
-      case (idx, field) =>
-        if (!record.isNullAt(idx)) {
-          val valueBytes = getValueBytes(record, idx, field)
-          put.addColumn(field.cfBytes, field.colBytes, valueBytes)
-        }
+    colIdxedFields.foreach { case (idx, field) =>
+      if (!record.isNullAt(idx)) {
+        val valueBytes = getValueBytes(record, idx, field)
+        put.addColumn(field.cfBytes, field.colBytes, valueBytes)
+      }
     }
 
     putBuffer.add(put)
@@ -135,10 +136,9 @@ class HBaseDataWriter(
     val totalLen = rowBytes.foldLeft(0)(_ + _.length)
     val result = new Array[Byte](totalLen)
     var offset = 0
-    rowBytes.foreach {
-      bytes =>
-        System.arraycopy(bytes, 0, result, offset, bytes.length)
-        offset += bytes.length
+    rowBytes.foreach { bytes =>
+      System.arraycopy(bytes, 0, result, offset, bytes.length)
+      offset += bytes.length
     }
     result
   }
