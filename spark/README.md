@@ -89,6 +89,34 @@ and each row key must occur only once. Legacy DStream wrappers are not included.
   - if you cannot perform the server-side configuration, consider using `.option("hbase.spark.pushdown.columnfilter", false)`
 - The Scala library version must match the Scala version (2.11 or 2.12) used for compiling the connector.
 
+## Composite row keys in legacy column mappings
+
+In Spark 3 and Spark 4, `hbase.columns.mapping` uses the declaration order of
+the row-key fields. Adding a regular column does not change the row-key order.
+
+Older connectors could write a different order. Before upgrading a job that
+uses a legacy composite key, compare the physical HBase key of a known record
+with its logical field values. For `p=left` and `a=right`, a stored key of
+`right\x00left` means the table uses `a:p`. Pin that order in an explicit JSON
+catalog, keeping the original field types and regular column mappings.
+
+```json
+{
+  "table": {"namespace": "default", "name": "example"},
+  "rowkey": "a:p",
+  "columns": {
+    "p": {"cf": "rowkey", "col": "p", "type": "string"},
+    "a": {"cf": "rowkey", "col": "a", "type": "string"},
+    "v": {"cf": "f", "col": "v", "type": "string"}
+  }
+}
+```
+
+Use the `catalog` option for all readers and writers and remove `hbase.table`
+and `hbase.columns.mapping`. Leaving `hbase.table` set triggers legacy
+conversion and overrides the explicit catalog. A table already written in
+both orders needs separate data reconciliation. A catalog describes one order.
+
 ## Predicate pushdown limits
 
 Spark 3 and Spark 4 evaluate predicates in Spark when the connector cannot safely

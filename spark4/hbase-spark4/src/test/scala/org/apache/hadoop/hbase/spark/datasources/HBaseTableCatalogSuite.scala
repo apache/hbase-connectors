@@ -122,6 +122,20 @@ class HBaseTableCatalogSuite extends AnyFunSuite {
     assert(converted.getField("KEY_FIELD").isRowKey)
   }
 
+  test("legacy mapping preserves composite row key order when adding a column") {
+    val keyColumns = Seq("p STRING :p", "a STRING :a")
+    val valueColumns = (1 to 11).map(i => s"v$i STRING f:v$i")
+
+    def rowKey(columns: Seq[String]): Seq[String] = {
+      val options = Map("hbase.table" -> "t1", "hbase.columns.mapping" -> columns.mkString(", "))
+      HBaseTableCatalog(options).getRowKey.map(_.col)
+    }
+
+    assert(rowKey(keyColumns ++ valueColumns.take(10)) == Seq("p", "a"))
+    assert(rowKey(keyColumns ++ valueColumns) == Seq("p", "a"))
+    assert(rowKey(keyColumns.reverse ++ valueColumns) == Seq("a", "p"))
+  }
+
   test("single row key field") {
     val simpleCatalog = s"""{
                            |"table":{"namespace":"default", "name":"simple"},
