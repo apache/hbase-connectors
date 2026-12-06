@@ -24,7 +24,7 @@ import java.util.TimeZone
 import org.apache.avro.Schema
 import org.apache.avro.generic.GenericData
 import org.apache.hadoop.hbase.{HBaseTestingUtility, TableName}
-import org.apache.hadoop.hbase.client.{ColumnFamilyDescriptorBuilder, ConnectionFactory, Delete, Get, Put, TableDescriptorBuilder}
+import org.apache.hadoop.hbase.client.{ColumnFamilyDescriptorBuilder, ConnectionFactory, Delete, Get, Put, Scan, Table, TableDescriptorBuilder}
 import org.apache.hadoop.hbase.spark.{AvroSerdes, Logging}
 import org.apache.hadoop.hbase.util.Bytes
 import org.apache.spark.sql.{Row, SparkSession}
@@ -35,6 +35,7 @@ import org.apache.spark.sql.types.{DateType, IntegerType, StringType, StructFiel
 import org.apache.spark.sql.types.TimestampType
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
+import scala.util.Using
 
 class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Logging {
 
@@ -645,6 +646,107 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
       rows == data
         .map(r => (r.getString(0), r.getString(1), r.getInt(2), r.getString(3), r.getString(4)))
         .toSet)
+  }
+
+  test("adding a legacy mapping column preserves the composite row key") {
+    val tableName = "test_legacy_composite_keys"
+    val keyColumns = Seq("p", "a")
+    val valueColumns = (1 to 11).map(i => s"v$i")
+
+    def options(columns: Seq[String]): Map[String, String] = {
+      val mapping = keyColumns.map(name => s"$name STRING :$name") ++
+        columns.map(name => s"$name STRING $columnFamily:$name")
+      Map(
+        "hbase.table" -> tableName,
+        "hbase.columns.mapping" -> mapping.mkString(", "),
+        HBaseSparkConf.HBASE_CONFIG_LOCATION -> configFile.getAbsolutePath)
+    }
+
+    def write(columns: Seq[String]): Unit = {
+      val schema = StructType((keyColumns ++ columns).map(StructField(_, StringType)))
+      val row = Row.fromSeq(Seq("left", "right") ++ columns.map(name => s"value-$name"))
+      spark
+        .createDataFrame(spark.sparkContext.parallelize(Seq(row)), schema)
+        .write
+        .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+        .options(options(columns))
+        .mode("append")
+        .save()
+    }
+
+    Using.resource(
+      TEST_UTIL.createTable(TableName.valueOf(tableName), Bytes.toBytes(columnFamily))) {
+      table =>
+        write(valueColumns.take(10))
+        val rows = spark.read
+          .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+          .options(options(valueColumns))
+          .load()
+          .select("p", "a")
+          .collect()
+        assert(rows.toSeq == Seq(Row("left", "right")))
+
+        write(valueColumns)
+        assertSingleRow(table, Bytes.toBytes("left\u0000right"), "v11", "value-v11")
+    }
+  }
+
+  test("explicit catalog preserves the physical order of an existing composite row key") {
+    val tableName = "test_existing_composite_key_order"
+    val existingKey = Bytes.toBytes("right\u0000left")
+    val catalog = s"""{
+      |"table":{"namespace":"default", "name":"$tableName"},
+      |"rowkey":"a:p",
+      |"columns":{
+      |"p":{"cf":"rowkey", "col":"p", "type":"string"},
+      |"a":{"cf":"rowkey", "col":"a", "type":"string"},
+      |"v":{"cf":"$columnFamily", "col":"v", "type":"string"}
+      |}
+      |}""".stripMargin
+    val options =
+      Map("catalog" -> catalog, HBaseSparkConf.HBASE_CONFIG_LOCATION -> configFile.getAbsolutePath)
+
+    Using.resource(
+      TEST_UTIL.createTable(TableName.valueOf(tableName), Bytes.toBytes(columnFamily))) {
+      table =>
+        table.put(
+          new Put(existingKey)
+            .addColumn(Bytes.toBytes(columnFamily), Bytes.toBytes("v"), Bytes.toBytes("before")))
+        val rows = spark.read
+          .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+          .options(options)
+          .load()
+          .select("p", "a", "v")
+          .collect()
+        assert(rows.toSeq == Seq(Row("left", "right", "before")))
+
+        spark
+          .createDataFrame(Seq(("left", "right", "after")))
+          .toDF("p", "a", "v")
+          .write
+          .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+          .options(options)
+          .mode("append")
+          .save()
+        assertSingleRow(table, existingKey, "v", "after")
+    }
+  }
+
+  private def assertSingleRow(
+      table: Table,
+      key: Array[Byte],
+      qualifier: String,
+      value: String): Unit = {
+    Using.resource(table.getScanner(new Scan())) {
+      scanner =>
+        val result = scanner.next()
+        assert(result != null)
+        assert(result.getRow.sameElements(key))
+        assert(
+          Bytes.toString(result.getValue(Bytes.toBytes(columnFamily), Bytes.toBytes(qualifier))) ==
+            value)
+        assert(scanner.next() == null)
+    }
   }
 
   test("write and read NUL in a single row key") {
