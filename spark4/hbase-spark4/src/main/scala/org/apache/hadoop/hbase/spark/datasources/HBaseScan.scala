@@ -53,7 +53,9 @@ class HBaseScan(
 
   override def readSchema(): StructType = requiredSchema
 
-  override def toBatch: Batch = {
+  override def toBatch: Batch = batch
+
+  private lazy val batch: Batch = {
     val rowKeyFilter = buildRowKeyFilter()
     new HBaseBatch(
       requiredSchema,
