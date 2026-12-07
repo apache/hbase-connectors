@@ -46,8 +46,6 @@ import scala.jdk.CollectionConverters._
  *    spark.read.format("hbase")
  *  ...
  * </code>
- *
- *
  */
 @InterfaceAudience.Public
 class HBaseTableProvider extends TableProvider with DataSourceRegister {

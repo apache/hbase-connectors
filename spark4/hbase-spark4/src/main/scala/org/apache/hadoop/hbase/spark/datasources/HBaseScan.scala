@@ -57,26 +57,21 @@ class HBaseScan(
 
   private lazy val batch: Batch = {
     val rowKeyFilter = buildRowKeyFilter()
-    new HBaseBatch(
-      requiredSchema,
-      properties,
-      catalog,
-      rowKeyFilter,
-      pushedFilters,
-      encoderClsName)
+    new HBaseBatch(requiredSchema, properties, catalog, rowKeyFilter, pushedFilters, encoderClsName)
   }
 
   private def buildRowKeyFilter(): RowKeyFilter = {
     var superRowKeyFilter: RowKeyFilter = null
 
-    rowKeyFilters.foreach { f =>
-      val rowKeyFilter = new RowKeyFilter()
-      traverseFilterTree(rowKeyFilter, f)
-      if (superRowKeyFilter == null) {
-        superRowKeyFilter = rowKeyFilter
-      } else {
-        superRowKeyFilter.mergeIntersect(rowKeyFilter)
-      }
+    rowKeyFilters.foreach {
+      f =>
+        val rowKeyFilter = new RowKeyFilter()
+        traverseFilterTree(rowKeyFilter, f)
+        if (superRowKeyFilter == null) {
+          superRowKeyFilter = rowKeyFilter
+        } else {
+          superRowKeyFilter.mergeIntersect(rowKeyFilter)
+        }
     }
 
     if (superRowKeyFilter == null) {
@@ -85,9 +80,7 @@ class HBaseScan(
     superRowKeyFilter.normalize()
   }
 
-  private def traverseFilterTree(
-      parentRowKeyFilter: RowKeyFilter,
-      filter: Filter): Unit = {
+  private def traverseFilterTree(parentRowKeyFilter: RowKeyFilter, filter: Filter): Unit = {
     filter match {
       case EqualTo(attr, value) =>
         val field = catalog.sMap.map.get(attr).orNull
@@ -99,10 +92,11 @@ class HBaseScan(
         if (field != null && field.isRowKey) {
           val b = encoder.ranges(value)
           var inc = false
-          b.map(_.less.map { x =>
-            val r = new RowKeyFilter(null, new ScanRange(x.upper, inc, x.low, true))
-            inc = true
-            r
+          b.map(_.less.map {
+            x =>
+              val r = new RowKeyFilter(null, new ScanRange(x.upper, inc, x.low, true))
+              inc = true
+              r
           }).map(x => x.reduce((i, j) => i.mergeUnion(j)))
             .map(parentRowKeyFilter.mergeIntersect(_))
         }
@@ -111,10 +105,11 @@ class HBaseScan(
         if (field != null && field.isRowKey) {
           val b = encoder.ranges(value)
           var inc = false
-          b.map(_.greater.map { x =>
-            val r = new RowKeyFilter(null, new ScanRange(x.upper, true, x.low, inc))
-            inc = true
-            r
+          b.map(_.greater.map {
+            x =>
+              val r = new RowKeyFilter(null, new ScanRange(x.upper, true, x.low, inc))
+              inc = true
+              r
           }).map(x => x.reduce((i, j) => i.mergeUnion(j)))
             .map(parentRowKeyFilter.mergeIntersect(_))
         }

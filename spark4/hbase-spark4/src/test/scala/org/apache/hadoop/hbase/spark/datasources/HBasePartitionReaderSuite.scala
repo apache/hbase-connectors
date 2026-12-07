@@ -105,9 +105,8 @@ class HBasePartitionReaderSuite extends AnyFunSuite {
     val stub = new TableStub()
     stub.withCachedConnection {
       (conf, smartConn) =>
-        val invalid = properties ++ Map(
-          HBaseSparkConf.TIMESTAMP -> "1",
-          HBaseSparkConf.TIMERANGE_START -> "0")
+        val invalid =
+          properties ++ Map(HBaseSparkConf.TIMESTAMP -> "1", HBaseSparkConf.TIMERANGE_START -> "0")
         intercept[IllegalArgumentException](newReader(conf, readerProperties = invalid))
         assert(stub.scannersOpened == 0)
         assert(stub.closes == 1)

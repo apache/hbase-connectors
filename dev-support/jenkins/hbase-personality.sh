@@ -418,7 +418,10 @@ function spotless_rebuild
 
   start_clock
 
-  local -a maven_args=('spotless:check')
+  # Activate the spark4 profile so the spark4 modules (only part of the reactor under
+  # -Pspark4) are also checked. spotless:check does not run the validate phase, so the
+  # JDK 17 enforcer rule in spark4/pom.xml is not triggered.
+  local -a maven_args=('-Pspark4' 'spotless:check')
 
   # disabled because "maven_executor" needs to return both command and args
   # shellcheck disable=2046

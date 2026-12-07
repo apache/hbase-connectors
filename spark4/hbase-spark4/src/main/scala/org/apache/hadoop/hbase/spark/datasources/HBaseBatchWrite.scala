@@ -22,8 +22,7 @@ import org.apache.hadoop.hbase.client.{ColumnFamilyDescriptorBuilder, TableDescr
 import org.apache.hadoop.hbase.spark.{HBaseConnectionCache, Logging}
 import org.apache.hadoop.hbase.util.Bytes
 import org.apache.spark.sql.SparkSession
-import org.apache.spark.sql.connector.write.{BatchWrite, DataWriterFactory, PhysicalWriteInfo,
-  WriterCommitMessage}
+import org.apache.spark.sql.connector.write.{BatchWrite, DataWriterFactory, PhysicalWriteInfo, WriterCommitMessage}
 import org.apache.spark.sql.types.StructType
 import org.apache.yetus.audience.InterfaceAudience
 
@@ -67,8 +66,9 @@ class HBaseBatchWrite(schema: StructType, properties: Map[String, String])
       .getOrElse(0)
 
     if (numReg <= 3) {
-      logInfo(s"${HBaseTableCatalog.newTable} is not defined or no larger than 3, " +
-        "skip the create table")
+      logInfo(
+        s"${HBaseTableCatalog.newTable} is not defined or no larger than 3, " +
+          "skip the create table")
       return
     }
 
@@ -83,10 +83,11 @@ class HBaseBatchWrite(schema: StructType, properties: Map[String, String])
     try {
       if (!admin.tableExists(tName)) {
         val tableDescBuilder = TableDescriptorBuilder.newBuilder(tName)
-        catalog.getColumnFamilies.foreach { cf =>
-          logDebug(s"add family $cf to $tName")
-          tableDescBuilder.setColumnFamily(
-            ColumnFamilyDescriptorBuilder.newBuilder(Bytes.toBytes(cf)).build())
+        catalog.getColumnFamilies.foreach {
+          cf =>
+            logDebug(s"add family $cf to $tName")
+            tableDescBuilder.setColumnFamily(
+              ColumnFamilyDescriptorBuilder.newBuilder(Bytes.toBytes(cf)).build())
         }
         val splitKeys = Bytes.split(startKey, endKey, numReg)
         admin.createTable(tableDescBuilder.build(), splitKeys)
