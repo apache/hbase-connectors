@@ -142,9 +142,7 @@ class ScanRangeSuite extends AnyFunSuite {
 
   test("Ranges.and retains singleton range with both bounds inclusive") {
     val region = Range(Some(Bound(new Array[Byte](0), true)), None)
-    val singleton = Range(
-      Some(Bound(toBytes("K"), true)),
-      Some(Bound(toBytes("K"), true)))
+    val singleton = Range(Some(Bound(toBytes("K"), true)), Some(Bound(toBytes("K"), true)))
     val result = Ranges.and(region, Seq(singleton))
     assert(result.size == 1)
     assert(result.head.lower.get.b.sameElements(toBytes("K")))
@@ -153,9 +151,7 @@ class ScanRangeSuite extends AnyFunSuite {
 
   test("Ranges.and discards singleton range with exclusive bound") {
     val region = Range(Some(Bound(new Array[Byte](0), true)), None)
-    val exclusive = Range(
-      Some(Bound(toBytes("K"), true)),
-      Some(Bound(toBytes("K"), false)))
+    val exclusive = Range(Some(Bound(toBytes("K"), true)), Some(Bound(toBytes("K"), false)))
     val result = Ranges.and(region, Seq(exclusive))
     assert(result.isEmpty)
   }

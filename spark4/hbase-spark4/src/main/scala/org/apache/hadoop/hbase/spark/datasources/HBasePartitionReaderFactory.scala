@@ -29,7 +29,6 @@ import org.apache.yetus.audience.InterfaceAudience
  *
  * In the spark 3 DS V1 model, there was no factory, the RDD.compute(partition) call directly created the iterator.
  *
- *
  * @param requiredSchema
  * @param properties
  * @param catalog

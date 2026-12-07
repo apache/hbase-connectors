@@ -264,53 +264,14 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
    * @param tableName the name of the HBase table to scan
    * @param scan      the Scan object defining the read parameters
    * @param columns   ordered sequence of literal UTF-8 qualifiers to extract from each result
-   * @return          RDD[Row] with one field per column (null if a column is absent in a result)
+   * @return          RDD[Row] with one field per column (null if a column is absent in a result).
+   *                  Results without cells, such as cursor results, produce no Row
    * @throws IllegalArgumentException if a requested qualifier matches multiple families in a result
    */
   def hbaseRDDAsRows(tableName: String, scan: Scan, columns: Seq[String]): RDD[Row] = {
     val rdd = buildNewHBaseRDD(TableName.valueOf(tableName), scan)
-    val qualifiers = columns.iterator.map {
-      qualifier =>
-        Option(qualifier).flatMap {
-          name =>
-            val bytes = Bytes.toBytes(name)
-            // An unpaired surrogate would otherwise match the literal replacement byte.
-            Option.when(Bytes.toString(bytes) == name)(ArraySeq.unsafeWrapArray(bytes))
-        }.orNull
-    }.toArray
-    val requestedQualifiers = qualifiers.toSet
-    rdd.map {
-      case (_, result) =>
-        val latest = new util.HashMap[ArraySeq[Byte], Cell]()
-        val cells = result.rawCells()
-        if (cells != null) {
-          cells.foreach {
-            cell =>
-              val qualifierBytes = CellUtil.cloneQualifier(cell)
-              val qualifier = ArraySeq.unsafeWrapArray(qualifierBytes)
-              if (requestedQualifiers.contains(qualifier)) {
-                val previous = latest.get(qualifier)
-                if (previous != null && !CellUtil.matchingFamily(previous, cell)) {
-                  val firstFamily = Bytes.toStringBinary(CellUtil.cloneFamily(previous))
-                  val secondFamily = Bytes.toStringBinary(CellUtil.cloneFamily(cell))
-                  val row = Bytes.toStringBinary(result.getRow)
-                  throw new IllegalArgumentException(
-                    s"Ambiguous qualifier '${Bytes.toStringBinary(qualifierBytes)}' in families " +
-                      s"'$firstFamily' and '$secondFamily' for row '$row'. " +
-                      "Narrow the Scan to one of these columns.")
-                }
-                if (previous == null || cell.getTimestamp > previous.getTimestamp) {
-                  latest.put(qualifier, cell)
-                }
-              }
-          }
-        }
-        Row.fromSeq(qualifiers.map {
-          qualifier =>
-            val cell = latest.get(qualifier)
-            if (cell == null) null else Bytes.toString(CellUtil.cloneValue(cell))
-        })
-    }
+    val project = HBaseContext.resultToRow(columns)
+    rdd.flatMap { case (_, result) => project(result) }
   }
 
   private def hbaseForeachPartition[T](
@@ -985,6 +946,57 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
       }
     }
     tmpHdfsConfiguration
+  }
+}
+
+private[spark] object HBaseContext {
+
+  /** Builds the Result projection for [[HBaseContext#hbaseRDDAsRows]]. */
+  def resultToRow(columns: Seq[String]): Result => Option[Row] = {
+    val qualifiers = columns.iterator.map {
+      qualifier =>
+        Option(qualifier).flatMap {
+          name =>
+            val bytes = Bytes.toBytes(name)
+            // An unpaired surrogate would otherwise match the literal replacement byte.
+            Option.when(Bytes.toString(bytes) == name)(ArraySeq.unsafeWrapArray(bytes))
+        }.orNull
+    }.toArray
+    val requestedQualifiers = qualifiers.toSet
+
+    result => {
+      // Cursor results (Scan#setNeedCursorResult) mark scan progress and carry no cells.
+      if (result.isEmpty) {
+        None
+      } else {
+        val latest = new util.HashMap[ArraySeq[Byte], Cell]()
+        result.rawCells().foreach {
+          cell =>
+            val qualifierBytes = CellUtil.cloneQualifier(cell)
+            val qualifier = ArraySeq.unsafeWrapArray(qualifierBytes)
+            if (requestedQualifiers.contains(qualifier)) {
+              val previous = latest.get(qualifier)
+              if (previous != null && !CellUtil.matchingFamily(previous, cell)) {
+                val firstFamily = Bytes.toStringBinary(CellUtil.cloneFamily(previous))
+                val secondFamily = Bytes.toStringBinary(CellUtil.cloneFamily(cell))
+                val row = Bytes.toStringBinary(result.getRow)
+                throw new IllegalArgumentException(
+                  s"Ambiguous qualifier '${Bytes.toStringBinary(qualifierBytes)}' in families " +
+                    s"'$firstFamily' and '$secondFamily' for row '$row'. " +
+                    "Narrow the Scan to one of these columns.")
+              }
+              if (previous == null || cell.getTimestamp > previous.getTimestamp) {
+                latest.put(qualifier, cell)
+              }
+            }
+        }
+        Some(Row.fromSeq(qualifiers.map {
+          qualifier =>
+            val cell = latest.get(qualifier)
+            if (cell == null) null else Bytes.toString(CellUtil.cloneValue(cell))
+        }))
+      }
+    }
   }
 }
 
