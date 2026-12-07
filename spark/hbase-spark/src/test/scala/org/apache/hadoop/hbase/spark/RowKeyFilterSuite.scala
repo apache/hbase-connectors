@@ -157,6 +157,59 @@ class RowKeyFilterSuite extends FunSuite {
     assert(singleton.points.map(Bytes.toString(_)).toSeq == Seq("z"))
   }
 
+  test("intersect keeps points covered by the opposite range in either order") {
+    for (swapped <- Seq(false, true)) {
+      val left = filter(
+        ranges = Seq(range("", "row004", upperInclusive = false)),
+        points = Seq(bytes("row010")))
+      val right = filter(
+        ranges = Seq(range("row008", null, lowerInclusive = false)),
+        points = Seq(bytes("row002")))
+      val result = if (swapped) right.mergeIntersect(left) else left.mergeIntersect(right)
+      assert(result.points.map(Bytes.toString(_)).toSeq.sorted == Seq("row002", "row010"))
+      assert(result.ranges.isEmpty)
+    }
+  }
+
+  test("intersect requires each point to match both filters") {
+    for ((left, right) <- Seq((Seq("a"), Seq("b")), (Seq.empty[String], Seq("a")));
+      (first, second) <- Seq((left, right), (right, left))) {
+      val result = filter(points = first.map(bytes))
+        .mergeIntersect(filter(points = second.map(bytes)))
+      assert(result.points.isEmpty && result.ranges.isEmpty)
+    }
+  }
+
+  test("intersect respects range endpoints when retaining points") {
+    for (inclusive <- Seq(false, true); swapped <- Seq(false, true)) {
+      val points = filter(points = Seq("b", "c", "d").map(bytes))
+      val ranges = filter(ranges = Seq(range("b", "d", inclusive, inclusive)))
+      val result = if (swapped) ranges.mergeIntersect(points) else points.mergeIntersect(ranges)
+      assert(
+        result.points.map(Bytes.toString(_)).toSeq ==
+          (if (inclusive) Seq("b", "c", "d") else Seq("c")))
+      assert(result.ranges.isEmpty)
+    }
+    for (swapped <- Seq(false, true)) {
+      val point = filter(points = Seq(bytes("a")))
+      val full = new RowKeyFilter()
+      val result = if (swapped) point.mergeIntersect(full) else full.mergeIntersect(point)
+      assert(result.points.map(Bytes.toString(_)).toSeq == Seq("a"))
+      assert(result.ranges.isEmpty)
+    }
+  }
+
+  test("normalize keeps the intersected range and points outside it") {
+    val left = filter(ranges = Seq(range("b", "f")), points = Seq(bytes("h")))
+    val right = filter(ranges = Seq(range("d", "i")), points = Seq("c", "f").map(bytes))
+    val result = left.mergeIntersect(right).normalize()
+    assert(result.points.map(Bytes.toString(_)).toSeq.sorted == Seq("c", "h"))
+    assert(result.ranges.size == 1)
+    val scan = result.ranges.head
+    assert(Bytes.equals(scan.lowerBound, bytes("d")) && scan.isLowerBoundEqualTo)
+    assert(Bytes.equals(scan.upperBound, bytes("f")) && scan.isUpperBoundEqualTo)
+  }
+
   test("normalize removes duplicate points produced by intersections") {
     val result = filter(points = Seq("a", "b").map(bytes))
       .mergeIntersect(filter(points = Seq("a", "b").map(bytes)))

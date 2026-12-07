@@ -397,6 +397,11 @@ case class HBaseRelation(
       pushDownRowKeyFilter,
       pushDownDynamicLogicExpression)
 
+    // No row keys match an empty intersection.
+    if (pushDownRowKeyFilter.points.isEmpty && pushDownRowKeyFilter.ranges.isEmpty) {
+      return sqlContext.sparkContext.emptyRDD[Row]
+    }
+
     val getList = new util.ArrayList[Get]()
     val rddList = new util.ArrayList[RDD[Row]]()
 
@@ -1242,54 +1247,30 @@ class RowKeyFilter(
    */
   def mergeIntersect(other: RowKeyFilter): RowKeyFilter = {
     val survivingPoints = new mutable.MutableList[Array[Byte]]()
-    val didntSurviveFirstPassPoints = new mutable.MutableList[Array[Byte]]()
-    if (points == null || points.length == 0) {
-      other.points.foreach(
-        otherP => {
-          didntSurviveFirstPassPoints += otherP
-        })
-    } else {
-      points.foreach(
-        p => {
-          if (other.points.length == 0) {
-            didntSurviveFirstPassPoints += p
-          } else {
-            other.points.foreach(
-              otherP => {
-                if (Bytes.equals(p, otherP)) {
-                  survivingPoints += p
-                } else {
-                  didntSurviveFirstPassPoints += p
-                }
-              })
-          }
-        })
+    points.foreach {
+      point =>
+        if (other.points.exists(Bytes.equals(point, _)) ||
+          other.ranges.exists(_.containsPoint(point))) {
+          survivingPoints += point
+        }
+    }
+    other.points.foreach {
+      point =>
+        if (ranges.exists(_.containsPoint(point))) {
+          survivingPoints += point
+        }
     }
 
     val survivingRanges = new mutable.MutableList[ScanRange]()
-
-    if (ranges.length == 0) {
-      didntSurviveFirstPassPoints.foreach(
-        p => {
-          survivingPoints += p
-        })
-    } else {
-      ranges.foreach(
-        r => {
-          other.ranges.foreach(
-            otherR => {
-              val overLapScanRange = r.getOverLapScanRange(otherR)
-              if (overLapScanRange != null) {
-                survivingRanges += overLapScanRange
-              }
-            })
-          didntSurviveFirstPassPoints.foreach(
-            p => {
-              if (r.containsPoint(p)) {
-                survivingPoints += p
-              }
-            })
-        })
+    ranges.foreach {
+      range =>
+        other.ranges.foreach {
+          otherRange =>
+            val overlap = range.getOverLapScanRange(otherRange)
+            if (overlap != null) {
+              survivingRanges += overlap
+            }
+        }
     }
     points = survivingPoints
     ranges = survivingRanges

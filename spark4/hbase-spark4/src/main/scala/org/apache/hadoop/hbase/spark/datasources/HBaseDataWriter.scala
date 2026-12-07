@@ -50,17 +50,12 @@ class HBaseDataWriter(
     extends DataWriter[InternalRow]
     with Logging {
 
-  private val conf = wrappedConf.value
-  private val connection: SmartConnection = HBaseConnectionCache.getConnection(conf)
   private val tableName = TableName.valueOf(s"${catalog.namespace}:${catalog.name}")
-  private val table: Table = connection.getTable(tableName)
 
   private val timestamp = properties.get(HBaseSparkConf.TIMESTAMP).map(_.toLong)
 
   private val rkFields = catalog.getRowKey
-  private val rkIdxedFields = rkFields.map { f =>
-    (schema.fieldIndex(f.colName), f)
-  }
+  private val rkIdxedFields = rkFields.map { f => (schema.fieldIndex(f.colName), f) }
   private val isCompositeKey = rkIdxedFields.length > 1
   private val colIdxedFields = schema.fieldNames
     .filter(name => !rkFields.map(_.colName).contains(name))
@@ -73,15 +68,29 @@ class HBaseDataWriter(
 
   private val putBuffer = new ArrayList[Put](batchSize)
 
+  // Spark calls createWriter outside its failure handling, so nothing releases resources taken
+  // by a constructor that throws. Validate above first, then take the connection and table last.
+  private val connection: SmartConnection = HBaseConnectionCache.getConnection(wrappedConf.value)
+  private val table: Table =
+    try {
+      connection.getTable(tableName)
+    } catch {
+      case e: Throwable =>
+        connection.close()
+        throw e
+    }
+  private var closed = false
+
   override def write(record: InternalRow): Unit = {
     val rowKeyBytes = buildRowKey(record)
     val put = timestamp.fold(new Put(rowKeyBytes))(new Put(rowKeyBytes, _))
 
-    colIdxedFields.foreach { case (idx, field) =>
-      if (!record.isNullAt(idx)) {
-        val valueBytes = getValueBytes(record, idx, field)
-        put.addColumn(field.cfBytes, field.colBytes, valueBytes)
-      }
+    colIdxedFields.foreach {
+      case (idx, field) =>
+        if (!record.isNullAt(idx)) {
+          val valueBytes = getValueBytes(record, idx, field)
+          put.addColumn(field.cfBytes, field.colBytes, valueBytes)
+        }
     }
 
     putBuffer.add(put)
@@ -92,17 +101,23 @@ class HBaseDataWriter(
 
   override def commit(): WriterCommitMessage = {
     flushPuts()
-    table.close()
-    connection.close()
     HBaseWriterCommitMessage()
   }
 
-  override def abort(): Unit = {
-    table.close()
-    connection.close()
-  }
+  override def abort(): Unit = putBuffer.clear()
 
-  override def close(): Unit = {}
+  // Spark always calls close() after commit() or abort(), including when commit() throws and
+  // abort() follows, so resources are released here exactly once.
+  override def close(): Unit = {
+    if (!closed) {
+      closed = true
+      try {
+        table.close()
+      } finally {
+        connection.close()
+      }
+    }
+  }
 
   private def flushPuts(): Unit = {
     if (!putBuffer.isEmpty) {
@@ -136,9 +151,10 @@ class HBaseDataWriter(
     val totalLen = rowBytes.foldLeft(0)(_ + _.length)
     val result = new Array[Byte](totalLen)
     var offset = 0
-    rowBytes.foreach { bytes =>
-      System.arraycopy(bytes, 0, result, offset, bytes.length)
-      offset += bytes.length
+    rowBytes.foreach {
+      bytes =>
+        System.arraycopy(bytes, 0, result, offset, bytes.length)
+        offset += bytes.length
     }
     result
   }

@@ -38,7 +38,9 @@ class SchemaConvertersSuite extends AnyFunSuite {
   }
 
   test("serialize nullable record union") {
-    val recordSchema = SchemaBuilder.record("TestRecord").namespace("test")
+    val recordSchema = SchemaBuilder
+      .record("TestRecord")
+      .namespace("test")
       .fields()
       .requiredString("name")
       .endRecord()
@@ -53,8 +55,8 @@ class SchemaConvertersSuite extends AnyFunSuite {
   }
 
   test("serialize rejects multi-branch union") {
-    val unionSchema = Schema.createUnion(
-      Schema.create(Schema.Type.INT), Schema.create(Schema.Type.STRING))
+    val unionSchema =
+      Schema.createUnion(Schema.create(Schema.Type.INT), Schema.create(Schema.Type.STRING))
     val ex = intercept[UnsupportedOperationException] {
       AvroSerdes.serialize(42: java.lang.Integer, unionSchema)
     }
@@ -100,15 +102,15 @@ class SchemaConvertersSuite extends AnyFunSuite {
   }
 
   test("struct field matching by name not position") {
-    val avroSchema = SchemaBuilder.record("Rec").namespace("test")
+    val avroSchema = SchemaBuilder
+      .record("Rec")
+      .namespace("test")
       .fields()
       .requiredInt("b")
       .requiredString("a")
       .endRecord()
 
-    val sparkType = StructType(Seq(
-      StructField("a", StringType),
-      StructField("b", IntegerType)))
+    val sparkType = StructType(Seq(StructField("a", StringType), StructField("b", IntegerType)))
 
     val converter = SchemaConverters.createConverterToAvroFromInternalRow(sparkType, avroSchema)
 
@@ -119,7 +121,9 @@ class SchemaConvertersSuite extends AnyFunSuite {
   }
 
   test("struct rejects missing Avro field") {
-    val avroSchema = SchemaBuilder.record("Rec").namespace("test")
+    val avroSchema = SchemaBuilder
+      .record("Rec")
+      .namespace("test")
       .fields()
       .requiredInt("x")
       .endRecord()
