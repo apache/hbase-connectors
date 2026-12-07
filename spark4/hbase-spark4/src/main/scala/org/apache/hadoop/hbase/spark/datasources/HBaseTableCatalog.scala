@@ -41,10 +41,11 @@ case class Field(
   override def toString: String = s"$colName $cf $col"
   val isRowKey: Boolean = cf == HBaseTableCatalog.rowKey
   var start: Int = _
-  def schema: Option[Schema] = avroSchema.map { x =>
-    logDebug(s"avro: $x")
-    val p = new Schema.Parser
-    p.parse(x)
+  def schema: Option[Schema] = avroSchema.map {
+    x =>
+      logDebug(s"avro: $x")
+      val p = new Schema.Parser
+      p.parse(x)
   }
 
   lazy val exeSchema: Option[Schema] = schema
@@ -156,27 +157,28 @@ case class HBaseTableCatalog(
     logDebug(s"length: ${rowKey.length}")
     if (row.varLength) {
       var start = 0
-      row.fields.foreach { f =>
-        logDebug(s"start: $start")
-        f.start = start
-        f.length = {
-          // If the length is not defined
-          if (f.length == -1) {
-            f.dt match {
-              case StringType =>
-                var pos = rowKey.indexOf(HBaseTableCatalog.delimiter, start)
-                if (pos == -1 || pos > rowKey.length) {
-                  pos = rowKey.length
-                }
-                pos - start
-              // We don't know the length, assume it extend to the end of the rowkey.
-              case _ => rowKey.length - start
+      row.fields.foreach {
+        f =>
+          logDebug(s"start: $start")
+          f.start = start
+          f.length = {
+            // If the length is not defined
+            if (f.length == -1) {
+              f.dt match {
+                case StringType =>
+                  var pos = rowKey.indexOf(HBaseTableCatalog.delimiter, start)
+                  if (pos == -1 || pos > rowKey.length) {
+                    pos = rowKey.length
+                  }
+                  pos - start
+                // We don't know the length, assume it extend to the end of the rowkey.
+                case _ => rowKey.length - start
+              }
+            } else {
+              f.length
             }
-          } else {
-            f.length
           }
-        }
-        start += f.length
+          start += f.length
       }
     }
   }
@@ -187,9 +189,10 @@ case class HBaseTableCatalog(
     // The length is determined at run time if it is string or binary and the length is undefined.
     if (row.fields.filter(_.length == -1).isEmpty) {
       var start = 0
-      row.fields.foreach { f =>
-        f.start = start
-        start += f.length
+      row.fields.foreach {
+        f =>
+          f.start = start
+          start += f.length
       }
     } else {
       row.varLength = true
@@ -292,7 +295,7 @@ object HBaseTableCatalog {
   val TABLE_KEY: String = "hbase.table"
   val SCHEMA_COLUMNS_MAPPING_KEY: String = "hbase.columns.mapping"
 
-  //Directly ported from spark 3 compatible module, which was marking it as deprecated, but since this is
+  // Directly ported from spark 3 compatible module, which was marking it as deprecated, but since this is
   // used by apply(), had made it private access.
   private def convert(parameters: Map[String, String]): Map[String, String] = {
     val nsTableName = parameters.get(TABLE_KEY).orNull
@@ -318,8 +321,9 @@ object HBaseTableCatalog {
         _.columnFamily == "rowkey"
       }
       .map(_.columnName)
-    val cols = schemaMap.map { x =>
-      s""""${x.columnName}":{"cf":"${x.columnFamily}", "col":"${x.qualifier}", "type":"${x.colType}"}""".stripMargin
+    val cols = schemaMap.map {
+      x =>
+        s""""${x.columnName}":{"cf":"${x.columnFamily}", "col":"${x.qualifier}", "type":"${x.colType}"}""".stripMargin
     }
     val jsonCatalog =
       s"""{
@@ -346,29 +350,30 @@ object HBaseTableCatalog {
     try {
       val columnDefinitions = schemaMappingString.split(',')
       val resultingMap = new java.util.HashMap[String, SchemaQualifierDefinition]()
-      columnDefinitions.map { cd =>
-        val parts = cd.trim.split(' ')
-        // Make sure we get three parts
-        // <ColumnName> <ColumnType> <ColumnFamily:Qualifier>
-        if (parts.length == 3) {
-          val hbaseDefinitionParts = if (parts(2).charAt(0) == ':') {
-            Array[String]("rowkey", parts(0))
-          } else {
-            parts(2).split(':')
-          }
-          resultingMap.put(
-            parts(0),
-            new SchemaQualifierDefinition(
+      columnDefinitions.map {
+        cd =>
+          val parts = cd.trim.split(' ')
+          // Make sure we get three parts
+          // <ColumnName> <ColumnType> <ColumnFamily:Qualifier>
+          if (parts.length == 3) {
+            val hbaseDefinitionParts = if (parts(2).charAt(0) == ':') {
+              Array[String]("rowkey", parts(0))
+            } else {
+              parts(2).split(':')
+            }
+            resultingMap.put(
               parts(0),
-              parts(1),
-              hbaseDefinitionParts(0),
-              hbaseDefinitionParts(1)))
-        } else {
-          throw new IllegalArgumentException(
-            "Invalid value for schema mapping '" + cd +
-              "' should be '<columnName> <columnType> <columnFamily>:<qualifier>' " +
-              "for columns and '<columnName> <columnType> :<qualifier>' for rowKeys")
-        }
+              new SchemaQualifierDefinition(
+                parts(0),
+                parts(1),
+                hbaseDefinitionParts(0),
+                hbaseDefinitionParts(1)))
+          } else {
+            throw new IllegalArgumentException(
+              "Invalid value for schema mapping '" + cd +
+                "' should be '<columnName> <columnType> <columnFamily>:<qualifier>' " +
+                "for columns and '<columnName> <columnType> :<qualifier>' for rowKeys")
+          }
       }
       resultingMap
     } catch {
