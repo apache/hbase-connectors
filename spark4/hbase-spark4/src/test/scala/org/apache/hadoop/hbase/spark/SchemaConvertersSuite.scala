@@ -49,9 +49,21 @@ class SchemaConvertersSuite extends AnyFunSuite {
     val record = new GenericData.Record(recordSchema)
     record.put("name", "hello")
 
+    // No union index is written, so the bytes decode with the record schema only.
     val bytes = AvroSerdes.serialize(record, unionSchema)
     val deserialized = AvroSerdes.deserialize(bytes, recordSchema)
     assert(deserialized.get("name").toString == "hello")
+  }
+
+  test("valueSchema resolves unions with a single non-null branch only") {
+    val int = Schema.create(Schema.Type.INT)
+    val nul = Schema.create(Schema.Type.NULL)
+    val string = Schema.create(Schema.Type.STRING)
+    val resolved =
+      Seq(Schema.createUnion(nul, int), Schema.createUnion(int, nul), Schema.createUnion(int), int)
+    resolved.foreach(schema => assert(AvroSerdes.valueSchema(schema) == int))
+    val unchanged = Seq(Schema.createUnion(int, string), Schema.createUnion(nul, int, string))
+    unchanged.foreach(schema => assert(AvroSerdes.valueSchema(schema) eq schema))
   }
 
   test("serialize rejects multi-branch union") {
@@ -68,6 +80,23 @@ class SchemaConvertersSuite extends AnyFunSuite {
     val original = Array[Byte](10, 20, 30)
     val result = AvroSerdes.serialize(ByteBuffer.wrap(original), schema)
     assert(result.sameElements(original))
+  }
+
+  test("serialize writes top-level FIXED as its raw bytes") {
+    val fixedSchema = SchemaBuilder.fixed("hash4").size(4)
+    val original = Array[Byte](1, 2, 3, 4)
+    val result = AvroSerdes.serialize(new Fixed(fixedSchema, original), fixedSchema)
+    assert(result.sameElements(original))
+  }
+
+  test("serialize writes top-level ENUM as its symbol name") {
+    val enumSchema = SchemaBuilder.enumeration("Color").symbols("RED", "GREEN", "BLUE")
+    val symbol = new GenericData.EnumSymbol(enumSchema, "GREEN")
+    assert(AvroSerdes.serialize(symbol, enumSchema).sameElements(Bytes.toBytes("GREEN")))
+    val ex = intercept[SchemaConversionException] {
+      AvroSerdes.serialize(new GenericData.EnumSymbol(enumSchema, "PINK"), enumSchema)
+    }
+    assert(ex.getMessage.contains("PINK"))
   }
 
   // --- createConverterToAvroFromInternalRow tests ---
