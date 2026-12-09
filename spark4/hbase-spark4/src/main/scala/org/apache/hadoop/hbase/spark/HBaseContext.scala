@@ -259,7 +259,9 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
    *
    * Each field uses the latest version returned by the scan for its qualifier in the current
    * Result. If a requested qualifier matches multiple families in that Result, the projection
-   * fails. Scans that return partial results produce a separate Row for each Result.
+   * fails. Scans that return partial results produce a separate Row for each Result. With a raw
+   * scan (Scan#setRaw), a delete marker sorts ahead of the puts it masks and is returned as an
+   * empty string.
    *
    * @param tableName the name of the HBase table to scan
    * @param scan      the Scan object defining the read parameters
@@ -270,7 +272,7 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
    */
   def hbaseRDDAsRows(tableName: String, scan: Scan, columns: Seq[String]): RDD[Row] = {
     val rdd = buildNewHBaseRDD(TableName.valueOf(tableName), scan)
-    val project = HBaseContext.resultToRow(columns)
+    val project = HBaseContextRows.resultToRow(columns)
     rdd.flatMap { case (_, result) => project(result) }
   }
 
@@ -949,7 +951,10 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
   }
 }
 
-private[spark] object HBaseContext {
+// Not the HBaseContext companion: Scala would add a public static forwarder for resultToRow to
+// the public HBaseContext class.
+@InterfaceAudience.Private
+private[spark] object HBaseContextRows {
 
   /** Builds the Result projection for [[HBaseContext#hbaseRDDAsRows]]. */
   def resultToRow(columns: Seq[String]): Result => Option[Row] = {
