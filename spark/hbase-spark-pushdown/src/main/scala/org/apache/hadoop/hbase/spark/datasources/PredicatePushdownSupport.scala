@@ -38,9 +38,10 @@ private[spark] object PredicatePushdownSupport {
       filter: Filter,
       dataTypeOf: String => Option[DataType],
       isNaiveEncoder: Boolean): Boolean = {
+    // Boolean reads treat any nonzero first byte as true. Byte comparisons and
+    // point lookups can therefore drop rows that match the decoded predicate.
     def hasSafeLiteral(attr: String, value: Any): Boolean = {
       (dataTypeOf(attr), value) match {
-        case (Some(BooleanType), _: Boolean) => true
         case (Some(ByteType), _: Byte) => true
         case (Some(ShortType), _: Short) => true
         case (Some(IntegerType), _: Int) => true
