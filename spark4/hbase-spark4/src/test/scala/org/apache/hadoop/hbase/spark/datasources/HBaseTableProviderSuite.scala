@@ -1587,7 +1587,8 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
       values: Seq[Any],
       predicates: Seq[String],
       rowKey: Boolean,
-      avroSchema: Option[String] = None): Unit = {
+      avroSchema: Option[String] = None,
+      encodedValues: Option[Seq[Array[Byte]]] = None): Unit = {
     val testTable = TableName.valueOf(s"type_aware_${name}_${if (rowKey) "key" else "column"}")
     val valueType =
       if (avroSchema.isDefined) "\"avro\":\"valueSchema\"" else s""""type":"$dataType""""
@@ -1622,7 +1623,9 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
       rows.foreach {
         row =>
           val index = row.getInt(2)
-          val key = if (rowKey) Utils.toBytes(row.get(0), field) else Bytes.toBytes(s"key$index")
+          def valueBytes: Array[Byte] =
+            encodedValues.fold(Utils.toBytes(row.get(0), field))(_(index))
+          val key = if (rowKey) valueBytes else Bytes.toBytes(s"key$index")
           val put = new Put(key)
           put.addColumn(
             Bytes.toBytes(columnFamily),
@@ -1630,10 +1633,7 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
             Bytes.toBytes(row.getString(1)))
           put.addColumn(Bytes.toBytes(columnFamily), Bytes.toBytes("safe"), Bytes.toBytes(index))
           if (!rowKey && !row.isNullAt(0)) {
-            put.addColumn(
-              Bytes.toBytes(columnFamily),
-              Bytes.toBytes("value"),
-              Utils.toBytes(row.get(0), field))
+            put.addColumn(Bytes.toBytes(columnFamily), Bytes.toBytes("value"), valueBytes)
           }
           table.put(put)
       }
@@ -1670,6 +1670,22 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
   }
 
   for (rowKey <- Seq(false, true)) {
+    test(s"HBASE-30614 Boolean comparisons match Spark, rowKey=$rowKey") {
+      checkTypeAwarePredicates(
+        "boolean",
+        "boolean",
+        Seq(true, true, false, true),
+        Seq(
+          "value = true",
+          "value >= true",
+          "value = false",
+          "value < true",
+          "value = true OR id = 'id2'"),
+        rowKey,
+        // The connector's writer only emits 0xff for true.
+        encodedValues = Some(Seq(Array[Byte](1), Array[Byte](-1), Array[Byte](0), Array[Byte](2))))
+    }
+
     test(s"HBASE-30510 byte comparisons match Spark, rowKey=$rowKey") {
       checkTypeAwarePredicates(
         "byte",

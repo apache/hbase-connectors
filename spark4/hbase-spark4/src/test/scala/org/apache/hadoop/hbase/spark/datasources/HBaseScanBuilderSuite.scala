@@ -61,6 +61,8 @@ class HBaseScanBuilderSuite extends AnyFunSuite {
 
   test("HBASE-30510 unsafe comparisons remain residual for columns and row keys") {
     val values = Seq[(String, Any)](
+      "boolean" -> true,
+      "boolean" -> false,
       "byte" -> 1.toByte,
       "date" -> java.sql.Date.valueOf("2026-01-01"),
       "timestamp" -> java.sql.Timestamp.valueOf("2026-01-01 00:00:00.123456"),
@@ -83,7 +85,6 @@ class HBaseScanBuilderSuite extends AnyFunSuite {
 
   test("HBASE-30510 safe primitive comparisons still push down") {
     val values = Seq[(String, Any)](
-      "boolean" -> true,
       "short" -> 1.toShort,
       "int" -> 1,
       "long" -> 1L,
