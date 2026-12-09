@@ -313,15 +313,12 @@ object HBaseTableCatalog {
     }
     val tblName = tableParts(tableParts.length - 1)
     val schemaMappingString = parameters.getOrElse(SCHEMA_COLUMNS_MAPPING_KEY, "")
-    val schemaMap = generateSchemaMappingMap(schemaMappingString).asScala.map(
-      _._2.asInstanceOf[SchemaQualifierDefinition])
+    val definitions = generateSchemaMappingMap(schemaMappingString).values().asScala.toVector
 
-    val rowkey = schemaMap
-      .filter {
-        _.columnFamily == "rowkey"
-      }
+    val rowkey = definitions
+      .filter(_.columnFamily == rowKey)
       .map(_.columnName)
-    val cols = schemaMap.map {
+    val cols = definitions.map {
       x =>
         s""""${x.columnName}":{"cf":"${x.columnFamily}", "col":"${x.qualifier}", "type":"${x.colType}"}""".stripMargin
     }
@@ -349,7 +346,8 @@ object HBaseTableCatalog {
       schemaMappingString: String): java.util.HashMap[String, SchemaQualifierDefinition] = {
     try {
       val columnDefinitions = schemaMappingString.split(',')
-      val resultingMap = new java.util.HashMap[String, SchemaQualifierDefinition]()
+      // The legacy catalog uses declaration order for the row-key fields.
+      val resultingMap = new java.util.LinkedHashMap[String, SchemaQualifierDefinition]()
       columnDefinitions.map {
         cd =>
           val parts = cd.trim.split(' ')
