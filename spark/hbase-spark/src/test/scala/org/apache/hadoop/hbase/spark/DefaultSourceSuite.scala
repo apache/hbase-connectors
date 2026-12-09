@@ -1622,7 +1622,10 @@ class DefaultSourceSuite
     LatestHBaseContextCache.latest = null
     val catalog = s"""{"table":{"namespace":"default", "name":"table"},
                      | "rowkey":"key",
-                     | "columns":{"c1":{"cf":"d", "col":"c1", "type":"string"}}}""".stripMargin
+                     | "columns":{
+                     |   "key":{"cf":"rowkey", "col":"key", "type":"string"},
+                     |   "c1":{"cf":"d", "col":"c1", "type":"string"}
+                     | }}""".stripMargin
     try {
       HBaseRelation(Map(HBaseTableCatalog.tableCatalog -> catalog), None)(sqlContext)
     } catch {

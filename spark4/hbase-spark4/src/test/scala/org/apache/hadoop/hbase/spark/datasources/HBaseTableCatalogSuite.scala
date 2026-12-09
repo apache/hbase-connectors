@@ -48,6 +48,50 @@ class HBaseTableCatalogSuite extends AnyFunSuite {
   val parameters = Map(HBaseTableCatalog.tableCatalog -> catalog)
   val t = HBaseTableCatalog(parameters)
 
+  private def compositeCatalog(bColumns: String*): HBaseTableCatalog = {
+    val aColumn = """ "sparkA":{"cf":"rowkey","col":"a","type":"string"} """
+    val columns = (bColumns :+ aColumn).mkString(",")
+    val json = s"""{
+      |"table":{"name":"composite"},
+      |"rowkey":"a:b",
+      |"columns":{$columns}
+      |}""".stripMargin
+    HBaseTableCatalog(Map(HBaseTableCatalog.tableCatalog -> json))
+  }
+
+  test("reject a declared row-key component without a row-key field") {
+    val error = intercept[IllegalArgumentException] {
+      compositeCatalog()
+    }
+    assert(error.getMessage.contains("Row-key component 'b'"))
+    assert(error.getMessage.contains("no matching field with cf='rowkey'"))
+  }
+
+  test("reject a regular column as a declared row-key component") {
+    val error = intercept[IllegalArgumentException] {
+      compositeCatalog(""" "b":{"cf":"f","col":"b","type":"string"} """)
+    }
+    assert(error.getMessage.contains("Row-key component 'b'"))
+    assert(error.getMessage.contains("no matching field with cf='rowkey'"))
+  }
+
+  test("reject multiple row-key fields for one component") {
+    val error = intercept[IllegalArgumentException] {
+      compositeCatalog(
+        """ "sparkB2":{"cf":"rowkey","col":"b","type":"string"} """,
+        """ "sparkB1":{"cf":"rowkey","col":"b","type":"string"} """)
+    }
+    assert(error.getMessage.contains("Row-key component 'b'"))
+    assert(error.getMessage.contains("matches multiple row-key fields: sparkB1, sparkB2"))
+  }
+
+  test("resolve aliased row-key fields in declared order") {
+    val composite = compositeCatalog(
+      """ "sparkB":{"col":"b","type":"string"} """,
+      """ "regularB":{"cf":"f","col":"b","type":"string"} """)
+    assert(composite.getRowKey.map(_.colName) == Seq("sparkA", "sparkB"))
+  }
+
   test("basic field properties") {
     assert(t.getField("col1").isRowKey)
     assert(t.getPrimaryKey == "key1")
