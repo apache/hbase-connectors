@@ -31,20 +31,21 @@ class HBaseContextResultToRowSuite extends AnyFunSuite {
     new KeyValue(row, Bytes.toBytes(family), Bytes.toBytes(qualifier), ts, Bytes.toBytes(value))
 
   test("empty results produce no row") {
-    assert(HBaseContext.resultToRow(Result.EMPTY_RESULT, Array("a")).isEmpty)
-    assert(HBaseContext.resultToRow(Result.create(Array.empty[Cell]), Array("a")).isEmpty)
+    val project = HBaseContext.resultToRow(Seq("a"))
+    assert(project(Result.EMPTY_RESULT).isEmpty)
+    assert(project(Result.create(Array.empty[Cell])).isEmpty)
   }
 
   test("cursor results produce no row") {
     val cursor = Result.createCursorResult(ClientUtil.createCursor(row))
     assert(cursor.isCursor)
-    assert(HBaseContext.resultToRow(cursor, Array("a")).isEmpty)
+    assert(HBaseContext.resultToRow(Seq("a"))(cursor).isEmpty)
   }
 
   test("columns are returned in the requested order with nulls for missing ones") {
     val result = Result.create(Array(cell("c", "a", 1L, "va"), cell("c", "b", 1L, "vb")))
     assert(
-      HBaseContext.resultToRow(result, Array("b", "missing", "a")) ==
+      HBaseContext.resultToRow(Seq("b", "missing", "a"))(result) ==
         Some(Row("vb", null, "va")))
   }
 
@@ -52,12 +53,14 @@ class HBaseContextResultToRowSuite extends AnyFunSuite {
     // Result cells are ordered newest version first.
     val result = Result.create(
       Array(cell("c", "a", 3L, "newest"), cell("c", "a", 2L, "middle"), cell("c", "a", 1L, "old")))
-    assert(HBaseContext.resultToRow(result, Array("a")) == Some(Row("newest")))
+    assert(HBaseContext.resultToRow(Seq("a"))(result) == Some(Row("newest")))
   }
 
-  test("a qualifier in several families comes from the first family in sort order") {
+  test("a requested qualifier in several families is ambiguous") {
     val result = Result.create(
       Array(cell("c1", "a", 1L, "fromC1"), cell("c1", "b", 1L, "b"), cell("c2", "a", 5L, "fromC2")))
-    assert(HBaseContext.resultToRow(result, Array("a", "b")) == Some(Row("fromC1", "b")))
+    val project = HBaseContext.resultToRow(Seq("a", "b"))
+    val error = intercept[IllegalArgumentException](project(result))
+    assert(error.getMessage.contains("Ambiguous qualifier 'a' in families 'c1' and 'c2'"))
   }
 }

@@ -23,7 +23,7 @@ import java.util
 import java.util.UUID
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.{FileAlreadyExistsException, FileSystem, Path}
-import org.apache.hadoop.hbase.{CellComparator, CellUtil, HConstants, HRegionLocation, KeyValue, TableName}
+import org.apache.hadoop.hbase.{Cell, CellComparator, CellUtil, HConstants, HRegionLocation, KeyValue, TableName}
 import org.apache.hadoop.hbase.client._
 import org.apache.hadoop.hbase.fs.HFileSystem
 import org.apache.hadoop.hbase.io.ImmutableBytesWritable
@@ -43,6 +43,7 @@ import org.apache.spark.broadcast.Broadcast
 import org.apache.spark.rdd.RDD
 import org.apache.spark.sql.Row
 import org.apache.yetus.audience.InterfaceAudience
+import scala.collection.immutable.ArraySeq
 import scala.collection.mutable
 import scala.reflect.ClassTag
 
@@ -256,18 +257,21 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
    * closure serialization issues that arise when client code maps over raw HBase results in
    * spark-shell.
    *
+   * Each field uses the latest version returned by the scan for its qualifier in the current
+   * Result. If a requested qualifier matches multiple families in that Result, the projection
+   * fails. Scans that return partial results produce a separate Row for each Result.
+   *
    * @param tableName the name of the HBase table to scan
    * @param scan      the Scan object defining the read parameters
-   * @param columns   ordered sequence of column qualifiers to extract from each row. Each value is
-   *                  the latest version read by the scan; if several families hold the qualifier,
-   *                  it comes from the first family in sort order
+   * @param columns   ordered sequence of literal UTF-8 qualifiers to extract from each result
    * @return          RDD[Row] with one field per column (null if a column is absent in a result).
    *                  Results without cells, such as cursor results, produce no Row
+   * @throws IllegalArgumentException if a requested qualifier matches multiple families in a result
    */
   def hbaseRDDAsRows(tableName: String, scan: Scan, columns: Seq[String]): RDD[Row] = {
     val rdd = buildNewHBaseRDD(TableName.valueOf(tableName), scan)
-    val cols = columns.toArray
-    rdd.flatMap { case (_, result) => HBaseContext.resultToRow(result, cols) }
+    val project = HBaseContext.resultToRow(columns)
+    rdd.flatMap { case (_, result) => project(result) }
   }
 
   private def hbaseForeachPartition[T](
@@ -947,21 +951,52 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
 
 private[spark] object HBaseContext {
 
-  /** Converts a Result into a Row for [[HBaseContext#hbaseRDDAsRows]]. */
-  def resultToRow(result: Result, columns: Array[String]): Option[Row] = {
-    // Cursor results (Scan#setNeedCursorResult) mark scan progress and carry no cells.
-    if (result.isEmpty) return None
-    val values = new java.util.HashMap[String, String](columns.length)
-    // Cells are sorted by family, then qualifier, then newest version first, so the first cell
-    // seen for a qualifier holds its latest version in the first family that has it.
-    result.rawCells().foreach {
-      cell =>
-        val qualifier = Bytes.toString(CellUtil.cloneQualifier(cell))
-        if (!values.containsKey(qualifier) && columns.contains(qualifier)) {
-          values.put(qualifier, Bytes.toString(CellUtil.cloneValue(cell)))
+  /** Builds the Result projection for [[HBaseContext#hbaseRDDAsRows]]. */
+  def resultToRow(columns: Seq[String]): Result => Option[Row] = {
+    val qualifiers = columns.iterator.map {
+      qualifier =>
+        Option(qualifier).flatMap {
+          name =>
+            val bytes = Bytes.toBytes(name)
+            // An unpaired surrogate would otherwise match the literal replacement byte.
+            Option.when(Bytes.toString(bytes) == name)(ArraySeq.unsafeWrapArray(bytes))
+        }.orNull
+    }.toArray
+    val requestedQualifiers = qualifiers.toSet
+
+    result => {
+      // Cursor results (Scan#setNeedCursorResult) mark scan progress and carry no cells.
+      if (result.isEmpty) {
+        None
+      } else {
+        val latest = new util.HashMap[ArraySeq[Byte], Cell]()
+        result.rawCells().foreach {
+          cell =>
+            val qualifierBytes = CellUtil.cloneQualifier(cell)
+            val qualifier = ArraySeq.unsafeWrapArray(qualifierBytes)
+            if (requestedQualifiers.contains(qualifier)) {
+              val previous = latest.get(qualifier)
+              if (previous != null && !CellUtil.matchingFamily(previous, cell)) {
+                val firstFamily = Bytes.toStringBinary(CellUtil.cloneFamily(previous))
+                val secondFamily = Bytes.toStringBinary(CellUtil.cloneFamily(cell))
+                val row = Bytes.toStringBinary(result.getRow)
+                throw new IllegalArgumentException(
+                  s"Ambiguous qualifier '${Bytes.toStringBinary(qualifierBytes)}' in families " +
+                    s"'$firstFamily' and '$secondFamily' for row '$row'. " +
+                    "Narrow the Scan to one of these columns.")
+              }
+              if (previous == null || cell.getTimestamp > previous.getTimestamp) {
+                latest.put(qualifier, cell)
+              }
+            }
         }
+        Some(Row.fromSeq(qualifiers.map {
+          qualifier =>
+            val cell = latest.get(qualifier)
+            if (cell == null) null else Bytes.toString(CellUtil.cloneValue(cell))
+        }))
+      }
     }
-    Some(Row.fromSeq(columns.map(col => values.get(col): Any)))
   }
 }
 

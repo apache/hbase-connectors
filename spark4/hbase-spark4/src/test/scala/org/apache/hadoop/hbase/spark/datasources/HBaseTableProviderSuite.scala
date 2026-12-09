@@ -31,7 +31,8 @@ import org.apache.spark.sql.{Row, SparkSession}
 import org.apache.spark.sql.execution.streaming.MemoryStream
 import org.apache.spark.sql.sources.{EqualTo, Or}
 import org.apache.spark.sql.streaming.Trigger
-import org.apache.spark.sql.types.{DateType, IntegerType, StringType, StructField, StructType}
+import org.apache.spark.sql.types.{BinaryType, DateType, IntegerType, StringType, StructField}
+import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.types.TimestampType
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
@@ -757,6 +758,83 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
     }
   }
 
+  for ((scenario, tailLength, first, second, expectedMessage) <- Seq(
+      (
+        "short first component",
+        "",
+        Row("ab", "c", "first"),
+        Row("a", "bc", "second"),
+        "Row key column 'a' expected 2 bytes but got 1"),
+      (
+        "long final component",
+        ", \"length\":\"2\"",
+        Row("ab", "é", "first"),
+        Row("ab", "猫", "second"),
+        "Row key column 'b' expected 2 bytes but got 3"))) {
+    test(s"reject invalid fixed-length composite row key ($scenario)") {
+      val tableName = "fixed_key_" + scenario.replace(' ', '_')
+      val keyCatalog = s"""{
+        |"table":{"namespace":"default", "name":"$tableName"},
+        |"rowkey":"a:b",
+        |"columns":{
+        |"a":{"cf":"rowkey", "col":"a", "type":"string", "length":"2"},
+        |"b":{"cf":"rowkey", "col":"b", "type":"string"$tailLength},
+        |"value":{"cf":"$columnFamily", "col":"value", "type":"string"}
+        |}
+        |}""".stripMargin
+      val schema = StructType(
+        Seq(
+          StructField("a", StringType),
+          StructField("b", StringType),
+          StructField("value", StringType)))
+
+      def write(row: Row): Unit = {
+        spark
+          .createDataFrame(spark.sparkContext.parallelize(Seq(row), 1), schema)
+          .write
+          .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+          .option(HBaseTableCatalog.tableCatalog, keyCatalog)
+          .option(HBaseSparkConf.HBASE_CONFIG_LOCATION, configFile.getAbsolutePath)
+          .mode("append")
+          .save()
+      }
+
+      val family = Bytes.toBytes(columnFamily)
+      val qualifier = Bytes.toBytes("value")
+      val key = Bytes.toBytes(first.getString(0) + first.getString(1))
+      val table = TEST_UTIL.createTable(TableName.valueOf(tableName), family)
+      try {
+        write(first)
+        assert(Bytes.toString(table.get(new Get(key)).getValue(family, qualifier)) == "first")
+
+        val failure = intercept[Exception] {
+          write(second)
+        }
+        val causes = Iterator.iterate[Throwable](failure)(_.getCause).takeWhile(_ != null)
+        assert(
+          causes.exists {
+            cause =>
+              cause.isInstanceOf[IllegalArgumentException] &&
+              Option(cause.getMessage).exists(_.contains(expectedMessage))
+          },
+          failure)
+
+        assert(Bytes.toString(table.get(new Get(key)).getValue(family, qualifier)) == "first")
+      } finally {
+        table.close()
+      }
+
+      val rows = spark.read
+        .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+        .option(HBaseTableCatalog.tableCatalog, keyCatalog)
+        .option(HBaseSparkConf.HBASE_CONFIG_LOCATION, configFile.getAbsolutePath)
+        .load()
+        .select("a", "b", "value")
+        .collect()
+      assert(rows.toSeq == Seq(first))
+    }
+  }
+
   test("write and read NUL in a single row key") {
     val tableName = "test_single_key_with_nul"
     TEST_UTIL.createTable(TableName.valueOf(tableName), Bytes.toBytes(columnFamily))
@@ -1470,6 +1548,141 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
       connection.close()
     }
   }
+
+  test("write and read top-level Avro enum and fixed fields") {
+    val testTable = TableName.valueOf("test_avro_enum_fixed")
+    val catalog = s"""{
+      |"table":{"namespace":"default", "name":"${testTable.getNameAsString}"},
+      |"rowkey":"key",
+      |"columns":{
+      |"key":{"cf":"rowkey", "col":"key", "type":"string"},
+      |"color":{"cf":"$columnFamily", "col":"color", "avro":"colorSchema"},
+      |"hash":{"cf":"$columnFamily", "col":"hash", "avro":"hashSchema"}
+      |}}""".stripMargin
+    val options = Map(
+      "catalog" -> catalog,
+      "colorSchema" ->
+        """["null", {"type":"enum","name":"Color","symbols":["RED","GREEN","BLUE"]}]""",
+      "hashSchema" -> """{"type":"fixed","name":"Hash","size":2}""",
+      HBaseSparkConf.HBASE_CONFIG_LOCATION -> configFile.getAbsolutePath)
+    val writeSchema = StructType(
+      Seq(
+        StructField("key", StringType),
+        StructField("color", StringType),
+        StructField("hash", BinaryType)))
+    val rows = Seq(
+      Row("row0", "RED", Array[Byte](0, 1)),
+      Row("row1", "BLUE", Array[Byte](-1, 2)),
+      Row("row2", null, Array[Byte](3, 4)))
+    TEST_UTIL.createTable(testTable, Bytes.toBytes(columnFamily))
+    try {
+      spark
+        .createDataFrame(spark.sparkContext.parallelize(rows), writeSchema)
+        .write
+        .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+        .options(options)
+        .mode("append")
+        .save()
+
+      val connection = ConnectionFactory.createConnection(TEST_UTIL.getConfiguration)
+      val table = connection.getTable(testTable)
+      try {
+        val result = table.get(new Get(Bytes.toBytes("row1")))
+        val color = result.getValue(Bytes.toBytes(columnFamily), Bytes.toBytes("color"))
+        val hash = result.getValue(Bytes.toBytes(columnFamily), Bytes.toBytes("hash"))
+        assert(Bytes.toString(color) == "BLUE")
+        assert(hash.sameElements(Array[Byte](-1, 2)))
+      } finally {
+        table.close()
+        connection.close()
+      }
+
+      val actual = spark.read
+        .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+        .options(options)
+        .load()
+        .select("key", "color", "hash")
+        .collect()
+        .sortBy(_.getString(0))
+      assert(
+        actual.map(r => (r.getString(0), r.getString(1))).toSeq ==
+          Seq(("row0", "RED"), ("row1", "BLUE"), ("row2", null)))
+      actual.zip(rows).foreach {
+        case (read, written) =>
+          assert(read.getAs[Array[Byte]](2).sameElements(written.getAs[Array[Byte]](2)))
+      }
+    } finally {
+      TEST_UTIL.deleteTable(testTable)
+    }
+  }
+
+  test("write and read a nullable top-level Avro record field") {
+    val testTable = TableName.valueOf("test_avro_nullable_record")
+    val catalog = s"""{
+      |"table":{"namespace":"default", "name":"${testTable.getNameAsString}"},
+      |"rowkey":"key",
+      |"columns":{
+      |"key":{"cf":"rowkey", "col":"key", "type":"string"},
+      |"id":{"cf":"$columnFamily", "col":"id", "type":"string"},
+      |"person":{"cf":"$columnFamily", "col":"person", "avro":"personSchema"}
+      |}}""".stripMargin
+    val personSchema =
+      """{"type":"record","name":"Person","fields":[""" +
+        """{"name":"name","type":"string"},{"name":"age","type":"int"}]}"""
+    val options = Map(
+      "catalog" -> catalog,
+      "personSchema" -> s"""["null", $personSchema]""",
+      HBaseSparkConf.HBASE_CONFIG_LOCATION -> configFile.getAbsolutePath)
+    val personType = StructType(
+      Seq(
+        StructField("name", StringType, nullable = false),
+        StructField("age", IntegerType, nullable = false)))
+    val writeSchema = StructType(
+      Seq(
+        StructField("key", StringType),
+        StructField("id", StringType),
+        StructField("person", personType)))
+    val rows = Seq(
+      Row("row0", "id0", Row("alice", 30)),
+      Row("row1", "id1", null),
+      Row("row2", "id2", Row("bob", 41)))
+    TEST_UTIL.createTable(testTable, Bytes.toBytes(columnFamily))
+    try {
+      spark
+        .createDataFrame(spark.sparkContext.parallelize(rows), writeSchema)
+        .write
+        .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+        .options(options)
+        .mode("append")
+        .save()
+
+      // The union index is not stored: the cell holds the record's Avro encoding.
+      val connection = ConnectionFactory.createConnection(TEST_UTIL.getConfiguration)
+      val table = connection.getTable(testTable)
+      try {
+        val result = table.get(new Get(Bytes.toBytes("row2")))
+        val person = result.getValue(Bytes.toBytes(columnFamily), Bytes.toBytes("person"))
+        val record = AvroSerdes.deserialize(person, new Schema.Parser().parse(personSchema))
+        assert(record.get("name").toString == "bob")
+        assert(record.get("age") == 41)
+      } finally {
+        table.close()
+        connection.close()
+      }
+
+      val actual = spark.read
+        .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+        .options(options)
+        .load()
+        .select("key", "id", "person")
+        .collect()
+        .sortBy(_.getString(0))
+      assert(actual.toSeq == rows)
+    } finally {
+      TEST_UTIL.deleteTable(testTable)
+    }
+  }
+
   private def checkTypeAwarePredicates(
       name: String,
       dataType: String,

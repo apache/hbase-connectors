@@ -22,7 +22,8 @@ import org.apache.hadoop.hbase.client._
 import org.apache.hadoop.hbase.filter.FirstKeyOnlyFilter
 import org.apache.hadoop.hbase.io.ImmutableBytesWritable
 import org.apache.hadoop.hbase.util.Bytes
-import org.apache.spark.{SparkConf, SparkContext}
+import org.apache.spark.{SparkConf, SparkContext, SparkException}
+import org.apache.spark.sql.Row
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 import scala.collection.mutable.ListBuffer
@@ -36,6 +37,11 @@ class HBaseContextSuite extends AnyFunSuite with BeforeAndAfterAll with Logging 
   val tableName = "t1"
   val columnFamily = "c"
 
+  private val projectionTable = "column_projection"
+  private val familyA = Bytes.toBytes("a")
+  private val familyB = Bytes.toBytes("b")
+  private val qualifierQ = Bytes.toBytes("q")
+
   override def beforeAll(): Unit = {
     TEST_UTIL.startMiniCluster()
     logInfo(" - minicluster started")
@@ -44,6 +50,7 @@ class HBaseContextSuite extends AnyFunSuite with BeforeAndAfterAll with Logging 
     logInfo(" - created table " + tableName)
 
     populateTestData()
+    populateProjectionTestData()
 
     val sparkConf = new SparkConf()
       .setMaster("local[2]")
@@ -85,6 +92,33 @@ class HBaseContextSuite extends AnyFunSuite with BeforeAndAfterAll with Logging 
     put.addColumn(Bytes.toBytes(columnFamily), Bytes.toBytes(qualifier), Bytes.toBytes(value))
     put
   }
+
+  private def populateProjectionTestData(): Unit = {
+    val table = TEST_UTIL.createTable(
+      TableName.valueOf(projectionTable),
+      Array(familyA, familyB),
+      Array(2, 1))
+    try {
+      table.put(
+        new Put(Bytes.toBytes("row1"))
+          .addColumn(familyA, qualifierQ, 1000L, Bytes.toBytes("A-old"))
+          .addColumn(familyA, qualifierQ, 2000L, Bytes.toBytes("A-new"))
+          .addColumn(familyB, qualifierQ, 2000L, Bytes.toBytes("B"))
+          .addColumn(familyA, Bytes.toBytes("empty"), Array.emptyByteArray)
+          .addColumn(familyA, Bytes.toBytes("a:q"), Bytes.toBytes("literal"))
+          .addColumn(familyA, Bytes.toBytes("?"), Bytes.toBytes("question mark"))
+          .addColumn(familyA, Bytes.toBytes("\ufffd"), Bytes.toBytes("text"))
+          .addColumn(familyB, Array(0xff.toByte), Bytes.toBytes("binary")))
+      table.put(
+        new Put(Bytes.toBytes("row2"))
+          .addColumn(familyA, qualifierQ, Bytes.toBytes("A-only")))
+    } finally {
+      table.close()
+    }
+  }
+
+  private def scanProjectionRow(row: String): Scan =
+    new Scan().setStartStopRowForPrefixScan(Bytes.toBytes(row))
 
   test("hbaseRDD with map function transforms scan results") {
     val scan = new Scan()
@@ -158,6 +192,68 @@ class HBaseContextSuite extends AnyFunSuite with BeforeAndAfterAll with Logging 
     assert(rows.length == 1)
     assert(rows(0).getString(0) == "value1")
     assert(rows(0).get(1) == null)
+  }
+
+  test("hbaseRDDAsRows returns the latest visible version of a column") {
+    val scan = scanProjectionRow("row1").addColumn(familyA, qualifierQ).readVersions(2)
+
+    val rows = hbaseContext.hbaseRDDAsRows(projectionTable, scan, Seq("q")).collect()
+    assert(rows.toSeq == Seq(Row("A-new")))
+  }
+
+  test("hbaseRDDAsRows honors the scan time range when selecting the latest version") {
+    val scan = scanProjectionRow("row1")
+      .addColumn(familyA, qualifierQ)
+      .readVersions(2)
+      .setTimeRange(0L, 2000L)
+
+    val rows = hbaseContext.hbaseRDDAsRows(projectionTable, scan, Seq("q")).collect()
+    assert(rows.toSeq == Seq(Row("A-old")))
+  }
+
+  test("hbaseRDDAsRows rejects a requested qualifier present in multiple families") {
+    val scan =
+      scanProjectionRow("row1").addColumn(familyA, qualifierQ).addColumn(familyB, qualifierQ)
+    val rows = hbaseContext.hbaseRDDAsRows(projectionTable, scan, Seq("q"))
+
+    val error = intercept[SparkException](rows.collect())
+    val causes = Iterator.iterate[Throwable](error)(_.getCause).takeWhile(_ != null)
+    assert(causes.exists {
+      cause =>
+        cause.isInstanceOf[IllegalArgumentException] &&
+        Option(cause.getMessage).exists(
+          _.contains("Ambiguous qualifier 'q' in families 'a' and 'b'"))
+    })
+  }
+
+  test("hbaseRDDAsRows ignores conflicts for qualifiers outside the projection") {
+    val scan = scanProjectionRow("row1").addFamily(familyA).addFamily(familyB)
+
+    val rows = hbaseContext.hbaseRDDAsRows(projectionTable, scan, Seq("a:q")).collect()
+    assert(rows.toSeq == Seq(Row("literal")))
+  }
+
+  test("hbaseRDDAsRows resolves a qualifier present in only one of the scanned families") {
+    val scan = scanProjectionRow("row2").addFamily(familyA).addFamily(familyB)
+
+    val rows = hbaseContext.hbaseRDDAsRows(projectionTable, scan, Seq("q")).collect()
+    assert(rows.toSeq == Seq(Row("A-only")))
+  }
+
+  test("hbaseRDDAsRows preserves requested order, repeated qualifiers, and empty values") {
+    val scan = scanProjectionRow("row1").addFamily(familyA).readVersions(2)
+    val columns = Seq("empty", "q", "missing", "q")
+
+    val rows = hbaseContext.hbaseRDDAsRows(projectionTable, scan, columns).collect()
+    assert(rows.toSeq == Seq(Row("", "A-new", null, "A-new")))
+  }
+
+  test("hbaseRDDAsRows matches qualifiers by their UTF-8 bytes") {
+    val scan = scanProjectionRow("row1").addFamily(familyA).addFamily(familyB)
+    val columns = Seq("\ufffd", "\ud800", null)
+
+    val rows = hbaseContext.hbaseRDDAsRows(projectionTable, scan, columns).collect()
+    assert(rows.toSeq == Seq(Row("text", null, null)))
   }
 
   test("bulkPut to test HBase client") {
