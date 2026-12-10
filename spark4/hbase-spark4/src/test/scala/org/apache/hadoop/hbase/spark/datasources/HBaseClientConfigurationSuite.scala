@@ -18,7 +18,7 @@
 package org.apache.hadoop.hbase.spark.datasources
 
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, File, ObjectInputStream, ObjectOutputStream}
-import java.nio.file.Files
+import java.nio.file.{Files, Path}
 import java.util.UUID
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.hbase.{Cell, HBaseConfiguration, HConstants, HRegionLocation, KeyValue, ServerName, TableName}
@@ -71,10 +71,58 @@ class HBaseClientConfigurationSuite extends AnyFunSuite {
         contextConf.set(marker, "context")
         val context = new HBaseContext(sc, contextConf)
         assert(resolve() == "context")
-        assert(resolve(useContext -> "true", configLocation -> resource) == "context")
         assert(resolve(useContext -> "false") == "session")
         assert(LatestHBaseContextCache.latest eq context)
         assert(resolve(useContext -> "true") == "context")
+    }
+  }
+
+  test("explicit XML overrides both the cached context and the session quorum") {
+    withSpark {
+      spark =>
+        val sc = spark.sparkContext
+        val quorum = HConstants.ZOOKEEPER_QUORUM
+        sc.hadoopConfiguration.set(quorum, "session")
+        sc.hadoopConfiguration.set(marker, "session-only")
+        val contextConf = HBaseConfiguration.create(sc.hadoopConfiguration)
+        contextConf.set(quorum, "context")
+        val context = new HBaseContext(sc, contextConf)
+
+        withLocalXml(quorum, "xml") {
+          xml =>
+            val options = Map(configLocation -> xml.toString)
+            for (properties <- Seq(
+                options,
+                options + (useContext -> "true"),
+                options + (useContext -> "false"))) {
+              val conf = roundTrip(HBaseClientConfiguration.resolve(properties, sc)).value
+              assert(conf.get(quorum) == "xml")
+              assert(conf.get(marker) == "session-only")
+            }
+        }
+        assert(sc.hadoopConfiguration.get(quorum) == "session")
+        assert(context.config.get(quorum) == "context")
+        assert(LatestHBaseContextCache.latest eq context)
+    }
+  }
+
+  test("reject missing explicit XML on the driver even with a cached context") {
+    withSpark {
+      spark =>
+        val sc = spark.sparkContext
+        new HBaseContext(sc, HBaseConfiguration.create(sc.hadoopConfiguration))
+        val missingResource = s"${UUID.randomUUID()}.xml"
+        val missingFile = new File(System.getProperty("java.io.tmpdir"), missingResource)
+        for ((location, missing) <- Seq(
+            missingFile.getAbsolutePath -> missingFile.getAbsolutePath,
+            missingResource -> missingResource,
+            s"$resource, $missingResource" -> missingResource)) {
+          val error = intercept[IllegalArgumentException] {
+            HBaseClientConfiguration.resolve(Map(configLocation -> location), sc)
+          }
+          assert(error.getMessage.contains(configLocation))
+          assert(error.getMessage.contains(missing))
+        }
     }
   }
 
@@ -83,29 +131,22 @@ class HBaseClientConfigurationSuite extends AnyFunSuite {
       spark =>
         assert(!new File(resource).exists())
         val sc = spark.sparkContext
-        val localXml = Files.createTempFile("hbase-client-config-test", ".xml")
-        try {
-          val localConf = new Configuration(false)
-          localConf.set(marker, "local")
-          val out = Files.newOutputStream(localXml)
-          try localConf.writeXml(out)
-          finally out.close()
+        withLocalXml(marker, "local") {
+          localXml =>
+            def resolve(resources: String): String = {
+              val wrapped = HBaseClientConfiguration.resolve(Map(configLocation -> resources), sc)
+              roundTrip(wrapped).value.get(marker)
+            }
 
-          def resolve(resources: String): String = {
-            val wrapped = HBaseClientConfiguration.resolve(Map(configLocation -> resources), sc)
-            roundTrip(wrapped).value.get(marker)
-          }
+            assert(resolve(resource) == "classpath")
+            assert(resolve(s"$resource, $localXml") == "local")
+            assert(resolve(s"$localXml,$resource") == "classpath")
+            assert(resolve(localXml.toUri.toString) == "local")
 
-          assert(resolve(resource) == "classpath")
-          assert(resolve(s"$resource,$localXml") == "local")
-          assert(resolve(s"$localXml,$resource") == "classpath")
-
-          val wrapped =
-            HBaseClientConfiguration.resolve(Map(configLocation -> localXml.toString), sc)
-          Files.delete(localXml)
-          assert(roundTrip(wrapped).value.get(marker) == "local")
-        } finally {
-          Files.deleteIfExists(localXml)
+            val wrapped =
+              HBaseClientConfiguration.resolve(Map(configLocation -> localXml.toString), sc)
+            Files.delete(localXml)
+            assert(roundTrip(wrapped).value.get(marker) == "local")
         }
     }
   }
@@ -169,6 +210,20 @@ class HBaseClientConfigurationSuite extends AnyFunSuite {
           assert(session.created.isEmpty)
           assert(session.values.isEmpty)
       }
+    }
+  }
+
+  private def withLocalXml(key: String, value: String)(test: Path => Unit): Unit = {
+    val xml = Files.createTempFile("hbase-client-config-test", ".xml")
+    try {
+      val conf = new Configuration(false)
+      conf.set(key, value)
+      val out = Files.newOutputStream(xml)
+      try conf.writeXml(out)
+      finally out.close()
+      test(xml)
+    } finally {
+      Files.deleteIfExists(xml)
     }
   }
 

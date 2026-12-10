@@ -44,10 +44,13 @@ object HBaseSparkConf {
   val BULKGET_SIZE = "hbase.spark.bulkget.size"
   val DEFAULT_BULKGET_SIZE = 1000
 
-  /** Comma-separated local paths or classpath names for HBase XML files. */
+  /**
+   * Comma-separated driver-local paths or classpath names for HBase XML files. An explicit
+   * location takes precedence over the cached HBaseContext and overrides matching session keys.
+   */
   val HBASE_CONFIG_LOCATION = "hbase.spark.config.location"
 
-  /** Whether to use the configuration of the latest cached HBaseContext. */
+  /** Whether to use the latest cached HBaseContext when no explicit config location is set. */
   val USE_HBASECONTEXT = "hbase.spark.use.hbasecontext"
   val DEFAULT_USE_HBASECONTEXT = true
 

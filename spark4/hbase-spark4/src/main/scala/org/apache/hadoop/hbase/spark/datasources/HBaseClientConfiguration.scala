@@ -18,6 +18,7 @@
 package org.apache.hadoop.hbase.spark.datasources
 
 import java.io.File
+import java.net.URL
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.Path
 import org.apache.hadoop.hbase.HBaseConfiguration
@@ -29,34 +30,50 @@ private[datasources] object HBaseClientConfiguration {
   def resolve(
       properties: Map[String, String],
       sparkContext: SparkContext): SerializableConfiguration = {
-    val useHBaseContext = properties
-      .get(HBaseSparkConf.USE_HBASECONTEXT)
-      .map(_.toBoolean)
-      .getOrElse(HBaseSparkConf.DEFAULT_USE_HBASECONTEXT)
-    val context = if (useHBaseContext) LatestHBaseContextCache.latest else null
-    val conf = if (context != null) {
-      new Configuration(context.config)
-    } else {
-      val sessionConf = HBaseConfiguration.create(sparkContext.hadoopConfiguration)
-      properties.get(HBaseSparkConf.HBASE_CONFIG_LOCATION).foreach {
-        resources =>
-          resources.split(",").foreach {
-            resource =>
-              val path = new Path(resource)
-              // Keep local files working while accepting Spark 3's classpath resource names.
-              if (path.isAbsolute || path.toUri.getScheme != null ||
-                resource.startsWith("./") || resource.startsWith("../") || new File(
-                  path.toUri.getPath).isFile) {
-                sessionConf.addResource(path)
-              } else {
-                sessionConf.addResource(resource)
-              }
-          }
-      }
-      sessionConf
+    val conf = properties.get(HBaseSparkConf.HBASE_CONFIG_LOCATION) match {
+      case Some(resources) =>
+        val sessionConf = HBaseConfiguration.create(sparkContext.hadoopConfiguration)
+        val xmlConf = new Configuration(false)
+        xmlConf.setQuietMode(false)
+        resources.split(",", -1).foreach {
+          resource => xmlConf.addResource(resourceUrl(resource.trim, xmlConf))
+        }
+        // Session values are copied with set(), so adding XML directly cannot override them.
+        HBaseConfiguration.merge(sessionConf, xmlConf)
+        sessionConf
+      case None =>
+        val useHBaseContext = properties
+          .get(HBaseSparkConf.USE_HBASECONTEXT)
+          .map(_.toBoolean)
+          .getOrElse(HBaseSparkConf.DEFAULT_USE_HBASECONTEXT)
+        val context = if (useHBaseContext) LatestHBaseContextCache.latest else null
+        if (context != null) new Configuration(context.config)
+        else HBaseConfiguration.create(sparkContext.hadoopConfiguration)
     }
     // Hadoop loads XML lazily. Load it on the driver before handing the configuration to Spark.
     conf.size()
     new SerializableConfiguration(conf)
+  }
+
+  private def resourceUrl(resource: String, conf: Configuration): URL = {
+    val option = HBaseSparkConf.HBASE_CONFIG_LOCATION
+    require(resource.nonEmpty, s"$option contains an empty resource name")
+    val path = new Path(resource)
+    val uri = path.toUri
+    val scheme = uri.getScheme
+    val file = new File(uri.getPath)
+    val url = if ((scheme == null || scheme == "file") && file.isFile) {
+      file.toURI.toURL
+    } else if (scheme == null && !path.isAbsolute && !resource.startsWith("./") &&
+      !resource.startsWith("../")) {
+      conf.getResource(resource)
+    } else {
+      null
+    }
+    if (url == null) {
+      throw new IllegalArgumentException(
+        s"$option resource '$resource' was not found on the driver filesystem or classpath")
+    }
+    url
   }
 }
