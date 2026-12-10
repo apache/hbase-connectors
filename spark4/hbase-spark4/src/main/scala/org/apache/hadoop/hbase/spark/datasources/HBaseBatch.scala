@@ -17,8 +17,7 @@
  */
 package org.apache.hadoop.hbase.spark.datasources
 
-import org.apache.hadoop.fs.Path
-import org.apache.hadoop.hbase.{HBaseConfiguration, TableName}
+import org.apache.hadoop.hbase.TableName
 import org.apache.hadoop.hbase.spark.{HBaseConnectionCache, Logging}
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.connector.read.{Batch, InputPartition, PartitionReaderFactory}
@@ -52,13 +51,11 @@ class HBaseBatch(
     extends Batch
     with Logging {
 
-  override def planInputPartitions(): Array[InputPartition] = {
-    val hadoopConf = SparkSession.active.sparkContext.hadoopConfiguration
-    val conf = HBaseConfiguration.create(hadoopConf)
-    val configResources = properties.get(HBaseSparkConf.HBASE_CONFIG_LOCATION)
-    configResources.foreach(_.split(",").foreach(r => conf.addResource(new Path(r))))
+  private lazy val wrappedConf =
+    HBaseClientConfiguration.resolve(properties, SparkSession.active.sparkContext)
 
-    val connection = HBaseConnectionCache.getConnection(conf)
+  override def planInputPartitions(): Array[InputPartition] = {
+    val connection = HBaseConnectionCache.getConnection(wrappedConf.value)
     try {
       val tableName = s"${catalog.namespace}:${catalog.name}"
       val regionLocator = connection.getRegionLocator(TableName.valueOf(tableName))
@@ -116,13 +113,6 @@ class HBaseBatch(
       .get(HBaseSparkConf.PUSHDOWN_COLUMN_FILTER)
       .map(_.toBoolean)
       .getOrElse(HBaseSparkConf.DEFAULT_PUSHDOWN_COLUMN_FILTER)
-
-    val hadoopConf = sparkContext.hadoopConfiguration
-    val hbaseConf = HBaseConfiguration.create(hadoopConf)
-    properties
-      .get(HBaseSparkConf.HBASE_CONFIG_LOCATION)
-      .foreach(_.split(",").foreach(r => hbaseConf.addResource(new Path(r))))
-    val wrappedConf = new SerializableConfiguration(hbaseConf)
 
     new HBasePartitionReaderFactory(
       requiredSchema,

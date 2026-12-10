@@ -17,8 +17,7 @@
  */
 package org.apache.hadoop.hbase.spark.datasources
 
-import org.apache.hadoop.fs.Path
-import org.apache.hadoop.hbase.{HBaseConfiguration, TableName}
+import org.apache.hadoop.hbase.TableName
 import org.apache.hadoop.hbase.client.{ColumnFamilyDescriptorBuilder, TableDescriptorBuilder}
 import org.apache.hadoop.hbase.spark.{HBaseConnectionCache, Logging}
 import org.apache.hadoop.hbase.util.Bytes
@@ -45,16 +44,12 @@ class HBaseBatchWrite(schema: StructType, properties: Map[String, String])
 
   private val catalog = HBaseTableCatalog(properties)
 
+  private lazy val wrappedConf =
+    HBaseClientConfiguration.resolve(properties, SparkSession.active.sparkContext)
+
   createTableIfNeeded()
 
   override def createBatchWriterFactory(info: PhysicalWriteInfo): DataWriterFactory = {
-    val hadoopConf = SparkSession.active.sparkContext.hadoopConfiguration
-    val hbaseConf = HBaseConfiguration.create(hadoopConf)
-    properties
-      .get(HBaseSparkConf.HBASE_CONFIG_LOCATION)
-      .foreach(_.split(",").foreach(r => hbaseConf.addResource(new Path(r))))
-    val wrappedConf = new SerializableConfiguration(hbaseConf)
-
     new HBaseDataWriterFactory(schema, properties, catalog, wrappedConf)
   }
 
@@ -82,14 +77,8 @@ class HBaseBatchWrite(schema: StructType, properties: Map[String, String])
     val endKey = Bytes.toBytes(
       properties.getOrElse(HBaseTableCatalog.regionEnd, HBaseTableCatalog.defaultRegionEnd))
 
-    val hadoopConf = SparkSession.active.sparkContext.hadoopConfiguration
-    val conf = HBaseConfiguration.create(hadoopConf)
-    properties
-      .get(HBaseSparkConf.HBASE_CONFIG_LOCATION)
-      .foreach(_.split(",").foreach(r => conf.addResource(new Path(r))))
-
     val tName = TableName.valueOf(s"${catalog.namespace}:${catalog.name}")
-    val connection = HBaseConnectionCache.getConnection(conf)
+    val connection = HBaseConnectionCache.getConnection(wrappedConf.value)
     val admin = connection.getAdmin
     try {
       if (!admin.tableExists(tName)) {
