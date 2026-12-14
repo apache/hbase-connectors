@@ -93,7 +93,7 @@ object TableStub {
   def refCount(smartConn: SmartConnection): Int =
     HBaseConnectionCache.connectionMap.synchronized(smartConn.refCount)
 
-  private def proxy[T](iface: Class[T])(
+  private[datasources] def proxy[T](iface: Class[T])(
       handler: PartialFunction[(String, Array[AnyRef]), AnyRef]): T =
     Proxy
       .newProxyInstance(

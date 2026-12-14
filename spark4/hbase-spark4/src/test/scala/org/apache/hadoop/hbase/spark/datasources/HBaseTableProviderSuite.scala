@@ -25,7 +25,7 @@ import org.apache.avro.Schema
 import org.apache.avro.generic.GenericData
 import org.apache.hadoop.hbase.{HBaseTestingUtility, TableName}
 import org.apache.hadoop.hbase.client.{ColumnFamilyDescriptorBuilder, ConnectionFactory, Delete, Get, Put, TableDescriptorBuilder}
-import org.apache.hadoop.hbase.spark.{AvroSerdes, Logging}
+import org.apache.hadoop.hbase.spark.{AvroSerdes, HBaseContext, LatestHBaseContextCache, Logging}
 import org.apache.hadoop.hbase.util.Bytes
 import org.apache.spark.sql.{Row, SparkSession}
 import org.apache.spark.sql.execution.streaming.MemoryStream
@@ -42,6 +42,7 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
   val TEST_UTIL = new HBaseTestingUtility
   var spark: SparkSession = _
   var configFile: File = _
+  private var previousContext: HBaseContext = _
 
   val tableName = "test_provider"
   val writeTableName = "test_write"
@@ -61,6 +62,8 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
     |}""".stripMargin
 
   override def beforeAll(): Unit = {
+    previousContext = LatestHBaseContextCache.latest
+    LatestHBaseContextCache.latest = null
     TEST_UTIL.startMiniCluster()
     logInfo(" - minicluster started")
 
@@ -103,6 +106,7 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
   }
 
   override def afterAll(): Unit = {
+    LatestHBaseContextCache.latest = previousContext
     if (spark != null) {
       spark.stop()
     }
