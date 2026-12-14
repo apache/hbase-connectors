@@ -33,24 +33,18 @@ import org.apache.yetus.audience.InterfaceAudience
 @InterfaceAudience.Private
 object Utils {
 
-  // AvroSerdes writes top-level primitives as raw HBase bytes, without Avro framing.
-  // Spark 4 also unwraps nullable top-level unions before writing those bytes.
-  private def usesRawAvroEncoding(schema: Schema): Boolean = schema.getType match {
-    case BOOLEAN | BYTES | FIXED | DOUBLE | FLOAT | INT | LONG | STRING => true
-    case UNION =>
-      val types = schema.getTypes
-      if (types.size() == 2 && types.get(0).getType == NULL)
-        usesRawAvroEncoding(types.get(1))
-      else if (types.size() == 2 && types.get(1).getType == NULL)
-        usesRawAvroEncoding(types.get(0))
-      else false
-    case _ => false
-  }
+  // AvroSerdes writes top-level primitives as raw HBase bytes, without Avro framing, and enums
+  // as their symbol names. A top-level union with one non-null branch is written as that branch.
+  private def usesRawAvroEncoding(schema: Schema): Boolean =
+    AvroSerdes.valueSchema(schema).getType match {
+      case BOOLEAN | BYTES | FIXED | ENUM | DOUBLE | FLOAT | INT | LONG | STRING => true
+      case _ => false
+    }
 
   def hbaseFieldToScalaType(f: Field, src: Array[Byte], offset: Int, length: Int): Any = {
     if (f.exeSchema.exists(schema => !usesRawAvroEncoding(schema))) {
       // If we have avro schema defined, use it to get record, and then convert them to catalyst data type
-      val m = AvroSerdes.deserialize(src, f.exeSchema.get)
+      val m = AvroSerdes.deserialize(src, AvroSerdes.valueSchema(f.exeSchema.get))
       val n = f.avroToCatalyst.map(_(m))
       n.get
     } else {

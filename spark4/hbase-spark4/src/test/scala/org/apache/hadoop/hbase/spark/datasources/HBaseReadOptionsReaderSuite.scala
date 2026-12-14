@@ -40,11 +40,13 @@ class HBaseReadOptionsReaderSuite extends AnyFunSuite {
     HBaseSparkConf.BULKGET_SIZE -> "2",
     HBaseSparkConf.QUERY_BATCHSIZE -> "1")
 
-  private val properties = Map(HBaseTableCatalog.tableCatalog -> """{
+  private val properties = Map(
+    HBaseTableCatalog.tableCatalog -> """{
     |"table":{"namespace":"default", "name":"read_options"},
     |"rowkey":"key",
     |"columns":{"key":{"cf":"rowkey", "col":"key", "type":"string"}}
-    |}""".stripMargin)
+    |}""".stripMargin,
+    HBaseSparkConf.USE_HBASECONTEXT -> "false")
 
   test("serialized reader factory applies global settings to Scan and Get batches") {
     checkRead(globals, Map.empty, HBaseReadOptions(true, 256, 2), Seq(2, 2, 1))
