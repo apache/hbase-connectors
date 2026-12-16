@@ -1177,6 +1177,96 @@ class DefaultSourceSuite
       .save()
   }
 
+  private def regularColumnCatalog: String = s"""{
+      |"table":{"name":"$t1TableName"},
+      |"rowkey":"key",
+      |"columns":{"v":{"cf":"$columnFamily","col":"a","type":"string"}}
+      |}""".stripMargin
+
+  test("read regular columns without mapping the row key") {
+    val legacy = sqlContext.read
+      .format("org.apache.hadoop.hbase.spark")
+      .option(HBaseTableCatalog.TABLE_KEY, t1TableName)
+      .option(HBaseTableCatalog.SCHEMA_COLUMNS_MAPPING_KEY, s"v STRING $columnFamily:a")
+      .load()
+    val expected = (1 to 5).map(i => s"foo$i")
+    for (df <- Seq(withCatalog(regularColumnCatalog), legacy)) {
+      assert(df.select("v").collect().map(_.getString(0)).sorted.toSeq == expected)
+    }
+  }
+
+  test("reject writes without a row key before creating a table or inserting data") {
+    val name = "no_row_key"
+    val options = Map(
+      HBaseTableCatalog.TABLE_KEY -> name,
+      HBaseTableCatalog.SCHEMA_COLUMNS_MAPPING_KEY -> s"v STRING $columnFamily:a",
+      HBaseTableCatalog.newTable -> "5")
+    val data = sqlContext.sql("SELECT 'value' AS v")
+    val saveError = intercept[IllegalArgumentException] {
+      data.write.format("org.apache.hadoop.hbase.spark").options(options).save()
+    }
+    assert(saveError.getMessage.contains("requires at least one row-key field"))
+    assert(!TEST_UTIL.getAdmin.tableExists(TableName.valueOf(name)))
+
+    val relation =
+      HBaseRelation(Map(HBaseTableCatalog.tableCatalog -> regularColumnCatalog), None)(sqlContext)
+    val insertError = intercept[IllegalArgumentException] {
+      relation.insert(data, overwrite = false)
+    }
+    assert(insertError.getMessage.contains("requires at least one row-key field"))
+    assert(TEST_UTIL.countRows(TableName.valueOf(t1TableName)) == 5)
+  }
+
+  test("reject partial row-key mappings and read both rows with the complete key") {
+    val name = "partial_row_key"
+    def catalog(bFamily: String): String = s"""{
+      |"table":{"name":"$name"},
+      |"rowkey":"a:b",
+      |"columns":{
+      |"a":{"cf":"rowkey","col":"a","type":"int"},
+      |"b":{"cf":"$bFamily","col":"b","type":"int"},
+      |"v":{"cf":"$columnFamily","col":"v","type":"string"}
+      |}
+      |}""".stripMargin
+    val sql = sqlContext
+    import sql.implicits._
+    val rows = Seq((1, 10, "first"), (1, 20, "second"))
+    def write(cat: String): Unit = {
+      rows
+        .toDF("a", "b", "v")
+        .write
+        .format("org.apache.hadoop.hbase.spark")
+        .option(HBaseTableCatalog.tableCatalog, cat)
+        .save()
+    }
+
+    val table = TEST_UTIL.createTable(TableName.valueOf(name), Bytes.toBytes(columnFamily))
+    try {
+      val partial = catalog(columnFamily)
+      val writeError = intercept[IllegalArgumentException] {
+        write(partial)
+      }
+      assert(writeError.getMessage.contains("Row-key component 'b'"))
+      assert(TEST_UTIL.countRows(table) == 0)
+
+      val complete = catalog("rowkey")
+      write(complete)
+      assert(TEST_UTIL.countRows(table) == 2)
+      val readError = intercept[IllegalArgumentException] {
+        withCatalog(partial).filter("a = 1").collect()
+      }
+      assert(readError.getMessage.contains("Row-key component 'b'"))
+      val result = withCatalog(complete)
+        .filter("a = 1")
+        .select("a", "b", "v")
+        .as[(Int, Int, String)]
+        .collect()
+      assert(result.toSeq.sorted == rows)
+    } finally {
+      table.close()
+    }
+  }
+
   test("write and read composite row keys with variable-length strings") {
     val tableName = "composite_keys"
     TEST_UTIL.createTable(TableName.valueOf(tableName), Bytes.toBytes(columnFamily))
