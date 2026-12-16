@@ -162,6 +162,12 @@ case class HBaseRelation(
    */
   override val schema: StructType = userSpecifiedSchema.getOrElse(catalog.toDataType)
 
+  private def requireRowKeyForWrite(): Unit = {
+    require(
+      catalog.getRowKey.nonEmpty,
+      s"Writing to '$tableName' requires at least one row-key field")
+  }
+
   def createTable() {
     val numReg = parameters
       .get(HBaseTableCatalog.newTable)
@@ -176,6 +182,7 @@ case class HBaseRelation(
         .get(HBaseTableCatalog.regionEnd)
         .getOrElse(HBaseTableCatalog.defaultRegionEnd))
     if (numReg > 3) {
+      requireRowKeyForWrite()
       val tName = TableName.valueOf(tableName)
       val cfs = catalog.getColumnFamilies
 
@@ -210,6 +217,7 @@ case class HBaseRelation(
    * @param overwrite
    */
   override def insert(data: DataFrame, overwrite: Boolean): Unit = {
+    requireRowKeyForWrite()
     val jobConfig: JobConf = new JobConf(hbaseConf, this.getClass)
     jobConfig.setOutputFormat(classOf[TableOutputFormat])
     jobConfig.set(TableOutputFormat.OUTPUT_TABLE, tableName)

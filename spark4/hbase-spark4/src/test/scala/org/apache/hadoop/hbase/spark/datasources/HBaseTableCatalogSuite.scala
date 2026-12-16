@@ -59,6 +59,18 @@ class HBaseTableCatalogSuite extends AnyFunSuite {
     HBaseTableCatalog(Map(HBaseTableCatalog.tableCatalog -> json))
   }
 
+  test("reject a catalog with no row-key fields") {
+    val json = """{
+      |"table":{"name":"no_row_key"},
+      |"rowkey":"key",
+      |"columns":{"v":{"cf":"f","col":"v","type":"string"}}
+      |}""".stripMargin
+    val error = intercept[IllegalArgumentException] {
+      HBaseTableCatalog(Map(HBaseTableCatalog.tableCatalog -> json))
+    }
+    assert(error.getMessage.contains("Row-key component 'key'"))
+  }
+
   test("reject a declared row-key component without a row-key field") {
     val error = intercept[IllegalArgumentException] {
       compositeCatalog()

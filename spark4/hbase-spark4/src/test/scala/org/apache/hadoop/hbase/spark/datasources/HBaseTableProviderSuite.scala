@@ -26,7 +26,6 @@ import org.apache.avro.generic.GenericData
 import org.apache.hadoop.hbase.{HBaseTestingUtility, TableName}
 import org.apache.hadoop.hbase.client.{ColumnFamilyDescriptorBuilder, ConnectionFactory, Delete, Get, Put, Scan, TableDescriptorBuilder}
 import org.apache.hadoop.hbase.spark.{AvroSerdes, HBaseContext, LatestHBaseContextCache, Logging}
-
 import org.apache.hadoop.hbase.util.Bytes
 import org.apache.spark.sql.{Row, SparkSession}
 import org.apache.spark.sql.execution.streaming.MemoryStream

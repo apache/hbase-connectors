@@ -192,7 +192,9 @@ case class HBaseTableCatalog(
 
   def initRowKey = {
     val fieldsByCol = sMap.fields.iterator.filter(_.isRowKey).toVector.groupBy(_.col)
-    row.fields = row.keys.iterator.map {
+    // Spark 3 can read regular columns without mapping the row key.
+    val components = if (fieldsByCol.isEmpty) Iterator.empty else row.keys.iterator
+    row.fields = components.map {
       component =>
         fieldsByCol.get(component) match {
           case Some(Vector(field)) => field
@@ -256,7 +258,8 @@ object HBaseTableCatalog {
    * {"tablename":"name", "rowkey":"key1:key2",
    * "columns":{"col1":{"cf":"cf1", "col":"col1", "type":"type1"},
    * "col2":{"cf":"cf2", "col":"col2", "type":"type2"}}}
-   * Note that any col in the rowKey, there has to be one corresponding col defined in columns
+   * Reads may omit all row-key fields. If any are mapped, each declared component
+   * must match exactly one row-key field. Writes always require a row key.
    */
   def apply(params: Map[String, String]): HBaseTableCatalog = {
     val parameters = convert(params)

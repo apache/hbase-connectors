@@ -62,6 +62,18 @@ class HBaseCatalogSuite
     HBaseTableCatalog(Map(HBaseTableCatalog.tableCatalog -> json))
   }
 
+  test("reject a row-key field that does not match any declared component") {
+    val json = """{
+      |"table":{"name":"mismatched_key"},
+      |"rowkey":"key",
+      |"columns":{"v":{"cf":"rowkey","col":"other","type":"string"}}
+      |}""".stripMargin
+    val error = intercept[IllegalArgumentException] {
+      HBaseTableCatalog(Map(HBaseTableCatalog.tableCatalog -> json))
+    }
+    assert(error.getMessage.contains("Row-key component 'key'"))
+  }
+
   test("reject a declared row-key component without a row-key field") {
     val error = intercept[IllegalArgumentException] {
       compositeCatalog()
