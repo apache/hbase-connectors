@@ -32,10 +32,11 @@ import org.apache.hadoop.hbase.io.compress.Compression
 import org.apache.hadoop.hbase.io.compress.Compression.Algorithm
 import org.apache.hadoop.hbase.io.encoding.DataBlockEncoding
 import org.apache.hadoop.hbase.io.hfile.{CacheConfig, HFile, HFileContextBuilder, HFileWriterImpl}
-import org.apache.hadoop.hbase.mapreduce.{IdentityTableMapper, TableInputFormat, TableMapReduceUtil}
+import org.apache.hadoop.hbase.mapreduce.{IdentityTableMapper, TableInputFormat, TableMapReduceUtil, TableSnapshotInputFormat}
+import org.apache.hadoop.hbase.mapreduce.TableSnapshotInputFormatImpl
 import org.apache.hadoop.hbase.regionserver.{BloomType, HStoreFile, StoreFileWriter, StoreUtils}
 import org.apache.hadoop.hbase.spark.HBaseRDDFunctions._
-import org.apache.hadoop.hbase.util.{Bytes, ChecksumType}
+import org.apache.hadoop.hbase.util.{Bytes, ChecksumType, RegionSplitter}
 import org.apache.hadoop.mapred.JobConf
 import org.apache.hadoop.mapreduce.Job
 import org.apache.hadoop.security.UserGroupInformation
@@ -448,6 +449,62 @@ class HBaseContext(
       tableName,
       scans,
       (r: (ImmutableBytesWritable, Result)) => r)
+  }
+
+  @transient private lazy val snapshotRestoreDir: Path = {
+    val restore = new SnapshotRestoreDir(getConf(broadcastedConf), sc.applicationId)
+    sc.addSparkListener(restore)
+    restore.path
+  }
+
+  /**
+   * Reads an existing HBase snapshot directly from its files, with one split per region.
+   *
+   * @param snapshotName name of an existing snapshot
+   * @param scan columns, row bounds, and filters to apply to the snapshot
+   * @return RDD of row keys and results from the snapshot
+   */
+  def hbaseSnapshotRDD(snapshotName: String, scan: Scan): RDD[(ImmutableBytesWritable, Result)] = {
+    hbaseSnapshotRDD(snapshotName, scan, null, 1)
+  }
+
+  /**
+   * Reads an existing HBase snapshot with a configurable number of splits per region. HBase
+   * prepares a subdirectory under hbase.spark.snapshot.restore.dir on the snapshot filesystem. The connector
+   * cleans up this context's restore data when the Spark application ends.
+   *
+   * @param snapshotName name of an existing snapshot
+   * @param scan columns, row bounds, and filters to apply to the snapshot
+   * @param splitAlgorithm algorithm for splitting regions, required for more than one split
+   * @param numSplitsPerRegion number of splits per region before scan bounds are applied
+   * @return RDD of row keys and results from the snapshot
+   */
+  def hbaseSnapshotRDD(
+      snapshotName: String,
+      scan: Scan,
+      splitAlgorithm: RegionSplitter.SplitAlgorithm,
+      numSplitsPerRegion: Int): RDD[(ImmutableBytesWritable, Result)] = {
+    val snapshotJob = Job.getInstance(getConf(broadcastedConf))
+    val snapshotConf = snapshotJob.getConfiguration
+    // Skip HFile block-location lookups and HBase scan counter updates.
+    snapshotConf.setBoolean(
+      TableSnapshotInputFormatImpl.SNAPSHOT_INPUTFORMAT_LOCALITY_ENABLED_KEY,
+      false)
+    snapshotConf.setBoolean(
+      TableSnapshotInputFormatImpl.SNAPSHOT_INPUTFORMAT_SCAN_METRICS_ENABLED,
+      false)
+    snapshotConf.set(TableInputFormat.SCAN, TableMapReduceUtil.convertScanToString(scan))
+    TableSnapshotInputFormat.setInput(
+      snapshotJob,
+      snapshotName,
+      snapshotRestoreDir,
+      splitAlgorithm,
+      numSplitsPerRegion)
+    sc.newAPIHadoopRDD(
+      snapshotConf,
+      classOf[SnapshotInputFormat],
+      classOf[ImmutableBytesWritable],
+      classOf[Result])
   }
 
   /**

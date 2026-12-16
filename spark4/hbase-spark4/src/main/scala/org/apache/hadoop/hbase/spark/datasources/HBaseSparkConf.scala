@@ -28,6 +28,12 @@ import org.apache.yetus.audience.InterfaceAudience;
 object HBaseSparkConf {
 
   /**
+   * Snapshot restore base directory in the HBase configuration. Defaults to
+   * hbase.fs.tmp.dir/snapshot-scan.
+   */
+  val SNAPSHOT_RESTORE_DIR = "hbase.spark.snapshot.restore.dir"
+
+  /**
    * Set to false to disable server-side caching of blocks for this scan,
    *  false by default, since full table scans generate too much BC churn.
    */
