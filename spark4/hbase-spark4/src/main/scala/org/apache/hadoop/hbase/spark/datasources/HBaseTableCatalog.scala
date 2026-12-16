@@ -184,8 +184,22 @@ case class HBaseTableCatalog(
   }
 
   def initRowKey: Unit = {
-    val fields = sMap.fields.filter(_.cf == HBaseTableCatalog.rowKey)
-    row.fields = row.keys.flatMap(n => fields.find(_.col == n)).toSeq
+    val fieldsByCol = sMap.fields.iterator.filter(_.isRowKey).toVector.groupBy(_.col)
+    row.fields = row.keys.iterator.map {
+      component =>
+        fieldsByCol.get(component) match {
+          case Some(Vector(field)) => field
+          case None =>
+            throw new IllegalArgumentException(
+              s"Row-key component '$component' in '$namespace:$name' " +
+                "has no matching field with cf='rowkey'")
+          case Some(fields) =>
+            val names = fields.map(_.colName).sorted.mkString(", ")
+            throw new IllegalArgumentException(
+              s"Row-key component '$component' in '$namespace:$name' " +
+                s"matches multiple row-key fields: $names")
+        }
+    }.toVector
     // The length is determined at run time if it is string or binary and the length is undefined.
     if (row.fields.filter(_.length == -1).isEmpty) {
       var start = 0

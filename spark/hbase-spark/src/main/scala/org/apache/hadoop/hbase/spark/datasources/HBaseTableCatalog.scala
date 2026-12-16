@@ -191,8 +191,24 @@ case class HBaseTableCatalog(
   }
 
   def initRowKey = {
-    val fields = sMap.fields.filter(_.cf == HBaseTableCatalog.rowKey)
-    row.fields = row.keys.flatMap(n => fields.find(_.col == n))
+    val fieldsByCol = sMap.fields.iterator.filter(_.isRowKey).toVector.groupBy(_.col)
+    // Spark 3 can read regular columns without mapping the row key.
+    val components = if (fieldsByCol.isEmpty) Iterator.empty else row.keys.iterator
+    row.fields = components.map {
+      component =>
+        fieldsByCol.get(component) match {
+          case Some(Vector(field)) => field
+          case None =>
+            throw new IllegalArgumentException(
+              s"Row-key component '$component' in '$namespace:$name' " +
+                "has no matching field with cf='rowkey'")
+          case Some(fields) =>
+            val names = fields.map(_.colName).sorted.mkString(", ")
+            throw new IllegalArgumentException(
+              s"Row-key component '$component' in '$namespace:$name' " +
+                s"matches multiple row-key fields: $names")
+        }
+    }.toVector
     // The length is determined at run time if it is string or binary and the length is undefined.
     if (row.fields.filter(_.length == -1).isEmpty) {
       var start = 0
@@ -242,7 +258,8 @@ object HBaseTableCatalog {
    * {"tablename":"name", "rowkey":"key1:key2",
    * "columns":{"col1":{"cf":"cf1", "col":"col1", "type":"type1"},
    * "col2":{"cf":"cf2", "col":"col2", "type":"type2"}}}
-   * Note that any col in the rowKey, there has to be one corresponding col defined in columns
+   * Reads may omit all row-key fields. If any are mapped, each declared component
+   * must match exactly one row-key field. Writes always require a row key.
    */
   def apply(params: Map[String, String]): HBaseTableCatalog = {
     val parameters = convert(params)
@@ -317,12 +334,15 @@ object HBaseTableCatalog {
     val tableName = tableParts(tableParts.length - 1)
     val schemaMappingString = parameters.getOrElse(SCHEMA_COLUMNS_MAPPING_KEY, "")
     import scala.collection.JavaConverters._
-    val definitions = generateSchemaMappingMap(schemaMappingString).values().asScala.toVector
+    val schemaMap = generateSchemaMappingMap(schemaMappingString).asScala.map(
+      _._2.asInstanceOf[SchemaQualifierDefinition])
 
-    val rowkey = definitions
-      .filter(_.columnFamily == rowKey)
+    val rowkey = schemaMap
+      .filter {
+        _.columnFamily == "rowkey"
+      }
       .map(_.columnName)
-    val cols = definitions.map {
+    val cols = schemaMap.map {
       x =>
         s""""${x.columnName}":{"cf":"${x.columnFamily}", "col":"${x.qualifier}", "type":"${x.colType}"}""".stripMargin
     }
@@ -351,8 +371,7 @@ object HBaseTableCatalog {
     println(schemaMappingString)
     try {
       val columnDefinitions = schemaMappingString.split(',')
-      // The legacy catalog uses declaration order for the row-key fields.
-      val resultingMap = new java.util.LinkedHashMap[String, SchemaQualifierDefinition]()
+      val resultingMap = new java.util.HashMap[String, SchemaQualifierDefinition]()
       columnDefinitions.map(
         cd => {
           val parts = cd.trim.split(' ')

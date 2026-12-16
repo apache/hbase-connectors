@@ -89,16 +89,19 @@ and each row key must occur only once. Legacy DStream wrappers are not included.
   - if you cannot perform the server-side configuration, consider using `.option("hbase.spark.pushdown.columnfilter", false)`
 - The Scala library version must match the Scala version (2.11 or 2.12) used for compiling the connector.
 
-## Composite row keys in legacy column mappings
+## Composite row keys in Spark 4
 
-In Spark 3 and Spark 4, `hbase.columns.mapping` uses the declaration order of
-the row-key fields. Adding a regular column does not change the row-key order.
+Spark 4 encodes and decodes composite row keys in the order the key fields
+appear in `hbase.columns.mapping`. Adding a non-key column preserves that order.
 
-Older connectors could write a different order. Before upgrading a job that
-uses a legacy composite key, compare the physical HBase key of a known record
-with its logical field values. For `p=left` and `a=right`, a stored key of
-`right\x00left` means the table uses `a:p`. Pin that order in an explicit JSON
-catalog, keeping the original field types and regular column mappings.
+Spark 3 can encode the same mapping in a different order. Reusing it in
+Spark 4 can swap field values on reads and cause writes to create a second
+row or update the wrong row.
+
+Before using Spark 4 with an existing table, compare the HBase row key bytes
+of known records with their field values. For example, if `p=left` and
+`a=right` were stored as `right\x00left`, use `"rowkey": "a:p"` in a JSON
+catalog. Keep the original field types and non-key column mappings.
 
 ```json
 {
@@ -112,10 +115,11 @@ catalog, keeping the original field types and regular column mappings.
 }
 ```
 
-Use the `catalog` option for all readers and writers and remove `hbase.table`
-and `hbase.columns.mapping`. Leaving `hbase.table` set triggers legacy
-conversion and overrides the explicit catalog. A table already written in
-both orders needs separate data reconciliation. A catalog describes one order.
+Use the same `catalog` option for all readers and writers, including Spark 3
+jobs that share the table. Remove `hbase.table` and `hbase.columns.mapping`.
+Setting `hbase.table` triggers legacy conversion and overrides the catalog.
+A single catalog cannot handle mixed key orders or recover missing field
+boundaries. Reconcile such rows separately before migrating.
 
 ## Predicate pushdown limits
 

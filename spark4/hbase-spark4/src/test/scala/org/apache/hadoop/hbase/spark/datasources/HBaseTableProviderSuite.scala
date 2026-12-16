@@ -595,6 +595,66 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
     assert(rows(2).getAs[String]("salary") == "60000")
   }
 
+  test("reject an incomplete composite row key before writing") {
+    val testTableName = "test_incomplete_composite_key"
+    val table = TEST_UTIL.createTable(TableName.valueOf(testTableName), Bytes.toBytes(columnFamily))
+    def compositeCatalog(bFamily: String): String = s"""{
+      |"table":{"name":"$testTableName"},
+      |"rowkey":"a:b",
+      |"columns":{
+      |"a":{"cf":"rowkey","col":"a","type":"string"},
+      |"b":{"cf":"$bFamily","col":"b","type":"string"},
+      |"v":{"cf":"$columnFamily","col":"v","type":"string"}
+      |}
+      |}""".stripMargin
+    val session = spark
+    import session.implicits._
+    val rows = Seq(("x", "one", "first"), ("x", "two", "second"))
+    val provider = classOf[HBaseTableProvider].getName
+
+    def write(row: (String, String, String), catalog: String): Unit = {
+      Seq(row)
+        .toDF("a", "b", "v")
+        .write
+        .format(provider)
+        .option("catalog", catalog)
+        .option(HBaseSparkConf.HBASE_CONFIG_LOCATION, configFile.getAbsolutePath)
+        .mode("append")
+        .save()
+    }
+
+    try {
+      val invalidCatalog = compositeCatalog(columnFamily)
+      rows.foreach {
+        row =>
+          val error = intercept[IllegalArgumentException] {
+            write(row, invalidCatalog)
+          }
+          assert(error.getMessage.contains("Row-key component 'b'"))
+      }
+      val scanner = table.getScanner(new Scan())
+      try {
+        assert(scanner.next() == null)
+      } finally {
+        scanner.close()
+      }
+
+      val validCatalog = compositeCatalog("rowkey")
+      rows.foreach(row => write(row, validCatalog))
+      val result = spark.read
+        .format(provider)
+        .option("catalog", validCatalog)
+        .option(HBaseSparkConf.HBASE_CONFIG_LOCATION, configFile.getAbsolutePath)
+        .load()
+        .select("a", "b", "v")
+        .as[(String, String, String)]
+        .collect()
+      assert(result.toSeq.sorted == rows.sorted)
+    } finally {
+      table.close()
+    }
+  }
+
   test("write and read composite row keys with variable-length strings") {
     val tableName = "test_composite_keys"
     TEST_UTIL.createTable(TableName.valueOf(tableName), Bytes.toBytes(columnFamily))
@@ -704,7 +764,7 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
     }
   }
 
-  test("explicit catalog preserves the physical order of an existing composite row key") {
+  test("an explicit catalog reads and updates an existing row with a different key order") {
     val tableName = "test_existing_composite_key_order"
     val existingKey = Bytes.toBytes("right\u0000left")
     val catalog = s"""{
