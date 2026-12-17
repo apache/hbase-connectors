@@ -25,7 +25,7 @@ import org.apache.hadoop.hbase.{CellUtil, HBaseTestingUtility, HConstants, Table
 import org.apache.hadoop.hbase.client.{ConnectionFactory, Get}
 import org.apache.hadoop.hbase.io.hfile.{CacheConfig, HFile}
 import org.apache.hadoop.hbase.spark.HBaseRDDFunctions._
-import org.apache.hadoop.hbase.tool.LoadIncrementalHFiles
+import org.apache.hadoop.hbase.tool.{BulkLoadHFiles, LoadIncrementalHFiles}
 import org.apache.hadoop.hbase.util.Bytes
 import org.apache.spark.SparkContext
 import org.junit.rules.TemporaryFolder
@@ -64,6 +64,53 @@ class BulkLoadSuite extends FunSuite with BeforeAndAfterEach with BeforeAndAfter
     logInfo(" - minicluster shut down")
     TEST_UTIL.cleanupTestDir()
     sc.stop()
+  }
+
+  test("Wide Row Bulk Load preserves mixed cell versions of the same column") {
+    val name = TableName.valueOf("bulkLoadCellVersions")
+    val row = Bytes.toBytes("row")
+    val family = Bytes.toBytes("family")
+    val qualifier = Bytes.toBytes("qualifier")
+    val batchTimestamp = 3000000000L
+    val newestTimestamp = 6000000000L
+    val config = TEST_UTIL.getConfiguration
+    val stagingPath = TEST_UTIL.getDataTestDirOnTestFS("bulkLoadCellVersions")
+    val table = TEST_UTIL.createTable(name, family, 3)
+    try {
+      val input = sc.parallelize(
+        Seq((Some(0L), "oldest"), (Some(newestTimestamp), "newest"), (None, "batch")),
+        2)
+      val hbaseContext = new HBaseContext(sc, config)
+      hbaseContext.bulkLoad[(Option[Long], String)](
+        input,
+        name,
+        {
+          case (timestamp, value) =>
+            val key = timestamp match {
+              case Some(version) => new KeyFamilyQualifier(row, family, qualifier, version)
+              case None => new KeyFamilyQualifier(row, family, qualifier)
+            }
+            Iterator.single((key, Bytes.toBytes(value)))
+        },
+        stagingPath.toString,
+        nowTimeStamp = batchTimestamp)
+
+      BulkLoadHFiles.create(config).bulkLoad(name, stagingPath)
+
+      val result = table.get(new Get(row).addColumn(family, qualifier).readVersions(3))
+      val versions = result
+        .rawCells()
+        .map(cell => (cell.getTimestamp, Bytes.toString(CellUtil.cloneValue(cell))))
+      assert(
+        versions.toSeq == Seq(
+          (newestTimestamp, "newest"),
+          (batchTimestamp, "batch"),
+          (0L, "oldest")))
+    } finally {
+      table.close()
+      TEST_UTIL.deleteTable(name)
+      stagingPath.getFileSystem(config).delete(stagingPath, true)
+    }
   }
 
   test("Staging dir: Test usage of staging dir on a separate filesystem") {

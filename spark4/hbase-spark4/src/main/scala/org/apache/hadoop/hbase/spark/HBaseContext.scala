@@ -409,7 +409,7 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
    *                                       column family is written
    * @param compactionExclude              Compaction excluded for the HFiles
    * @param maxSize                        Max size for the HFiles before they roll
-   * @param nowTimeStamp                   Version timestamp
+   * @param nowTimeStamp                   Version timestamp for keys without an explicit timestamp
    * @tparam T                             The Type of values in the original RDD
    */
   def bulkLoad[T](
@@ -453,13 +453,12 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
       val regionSplitPartitioner =
         new BulkLoadPartitioner(startKeys)
 
-      // This is where all the magic happens
-      // Here we are going to do the following things
-      // 1. FlatMap every row in the RDD into key column value tuples
-      // 2. Then we are going to repartition sort and shuffle
-      // 3. Finally we are going to write out our HFiles
+      // Sort by the same effective timestamp that will be written to the HFile.
+      implicit val keyOrdering: Ordering[KeyFamilyQualifier] =
+        KeyFamilyQualifier.bulkLoadOrdering(nowTimeStamp)
+
       rdd
-        .flatMap(r => flatMap(r))
+        .flatMap(flatMap)
         .repartitionAndSortWithinPartitions(regionSplitPartitioner)
         .hbaseForeachPartition(
           this,
@@ -481,7 +480,7 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
                   keyFamilyQualifier.family,
                   keyFamilyQualifier.qualifier,
                   cellValue,
-                  nowTimeStamp,
+                  keyFamilyQualifier.timestamp.getOrElse(nowTimeStamp),
                   fs,
                   conn,
                   localTableName,
