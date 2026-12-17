@@ -45,7 +45,10 @@ class HBaseScanBuilderSuite extends AnyFunSuite {
 
   private def newBuilder(): HBaseScanBuilder = new HBaseScanBuilder(schema, properties)
 
-  private def typedBuilder(dataType: String, pushDown: Boolean = true): HBaseScanBuilder = {
+  private def typedBuilder(
+      dataType: String,
+      pushDown: Boolean = true,
+      extraOptions: Map[String, String] = Map.empty): HBaseScanBuilder = {
     val typedCatalog = s"""{
       |"table":{"namespace":"default", "name":"testtable"},
       |"rowkey":"key",
@@ -55,14 +58,57 @@ class HBaseScanBuilderSuite extends AnyFunSuite {
       |}}""".stripMargin
     val options = Map(
       HBaseTableCatalog.tableCatalog -> typedCatalog,
-      HBaseSparkConf.PUSHDOWN_COLUMN_FILTER -> pushDown.toString)
+      HBaseSparkConf.PUSHDOWN_COLUMN_FILTER -> pushDown.toString) ++ extraOptions
     new HBaseScanBuilder(HBaseTableCatalog(options).toDataType, options)
+  }
+
+  test("HBASE-30614 only single-version Boolean columns support binary comparisons") {
+    val yes = EqualTo("value", true)
+    val no = Not(yes)
+    val key = EqualTo("key", true)
+    val supported = Array[Filter](
+      yes,
+      EqualTo("value", false),
+      no,
+      GreaterThan("value", false),
+      GreaterThanOrEqual("value", true),
+      LessThan("value", true),
+      LessThanOrEqual("value", false),
+      Or(yes, no))
+    val residual = Array[Filter](
+      key,
+      Not(key),
+      GreaterThanOrEqual("key", true),
+      LessThan("key", true),
+      Or(key, yes),
+      And(yes, key),
+      Or(yes, IsNull("value")),
+      EqualTo("value", 1),
+      LessThan("value", false),
+      GreaterThan("value", true),
+      LessThanOrEqual("value", true),
+      GreaterThanOrEqual("value", false))
+    val filters = supported ++ residual
+    for (options <- Seq(Map.empty[String, String], Map(HBaseSparkConf.MAX_VERSIONS -> "1"))) {
+      val builder = typedBuilder("boolean", extraOptions = options)
+      assert(builder.pushFilters(filters).sameElements(filters))
+      assert(builder.pushedFilters().sameElements(supported))
+    }
+    for (builder <- Seq(
+        typedBuilder("boolean", pushDown = false),
+        typedBuilder("boolean", extraOptions = Map(HBaseSparkConf.MAX_VERSIONS -> "2")),
+        typedBuilder(
+          "boolean",
+          extraOptions =
+            Map(HBaseSparkConf.QUERY_ENCODER -> classOf[UnverifiedQueryEncoder].getName)))) {
+      assert(builder.pushFilters(filters).sameElements(filters))
+      assert(builder.pushedFilters().isEmpty)
+      builder.build().toBatch
+    }
   }
 
   test("HBASE-30510 unsafe comparisons remain residual for columns and row keys") {
     val values = Seq[(String, Any)](
-      "boolean" -> true,
-      "boolean" -> false,
       "byte" -> 1.toByte,
       "date" -> java.sql.Date.valueOf("2026-01-01"),
       "timestamp" -> java.sql.Timestamp.valueOf("2026-01-01 00:00:00.123456"),

@@ -103,6 +103,13 @@ tags or range encoding, so their range predicates stay in Spark. Equality, strin
 prefix and NULL checks are checked separately. Disabling
 `hbase.spark.pushdown.columnfilter` retains safe row-key pruning.
 
+For Boolean columns, readers treat a nonzero first byte as true. With the built-in
+`NaiveEncoder` and single-version reads, the connector uses `>= 0x01` for true
+and `< 0x01` for false. It skips older versions of each qualifier so that the
+filter sees the same value as Spark. Spark rechecks the original predicate
+and treats empty cells as NULL. Boolean row-key comparisons stay in Spark
+because a single lookup for `0xff` would miss other encodings of true.
+
 In Spark 3, NULL checks in residual predicates prevent qualifier pruning for
 Scan and Get operations. Scans with NULL checks or a server-side SQL filter
 disable cell batching (`hbase.spark.query.batchsize`) so predicates can see

@@ -20,7 +20,7 @@ package org.apache.hadoop.hbase.spark.datasources
 import org.apache.hadoop.hbase.spark.Logging
 import org.apache.spark.sql.connector.read.{Scan, ScanBuilder, SupportsPushDownFilters, SupportsPushDownRequiredColumns}
 import org.apache.spark.sql.sources._
-import org.apache.spark.sql.types.{DataType, StructType}
+import org.apache.spark.sql.types.{BooleanType, DataType, StructType}
 import org.apache.yetus.audience.InterfaceAudience
 
 /**
@@ -62,13 +62,18 @@ class HBaseScanBuilder(schema: StructType, properties: Map[String, String])
         .get(attr)
         .filter(
           field =>
-            !(hasCompositeRowKey && field.isRowKey) &&
+            !(field.isRowKey && (hasCompositeRowKey || field.dt == BooleanType)) &&
               field.avroSchema.isEmpty && field.serdes.isEmpty)
         .map(_.dt)
 
     val naiveEncoder = encoder.getClass == classOf[NaiveEncoder]
+    val maxVersions = properties.get(HBaseSparkConf.MAX_VERSIONS).map(_.toInt)
+    // A custom encoder may fall back to NaiveEncoder on the client alone.
+    val allowBoolean = encoderClsName == HBaseSparkConf.DEFAULT_QUERY_ENCODER &&
+      maxVersions.forall(_ == 1)
     val supported =
-      filters.filter(PredicatePushdownSupport.isSupported(_, dataTypeOf, naiveEncoder))
+      filters.filter(
+        PredicatePushdownSupport.isSupported(_, dataTypeOf, naiveEncoder, allowBoolean))
 
     _rowKeyFilters = supported
 
