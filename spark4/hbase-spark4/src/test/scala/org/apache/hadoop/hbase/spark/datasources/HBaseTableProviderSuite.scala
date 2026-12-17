@@ -29,9 +29,9 @@ import org.apache.hadoop.hbase.spark.{AvroSerdes, HBaseContext, LatestHBaseConte
 import org.apache.hadoop.hbase.util.Bytes
 import org.apache.spark.sql.{Row, SparkSession}
 import org.apache.spark.sql.execution.streaming.MemoryStream
-import org.apache.spark.sql.sources.{EqualTo, Or}
+import org.apache.spark.sql.sources.{And, EqualTo, Filter, Not, Or}
 import org.apache.spark.sql.streaming.Trigger
-import org.apache.spark.sql.types.{BinaryType, DateType, IntegerType, StringType, StructField}
+import org.apache.spark.sql.types.{BinaryType, BooleanType, DateType, IntegerType, StringType, StructField}
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.types.TimestampType
 import org.scalatest.BeforeAndAfterAll
@@ -1651,7 +1651,9 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
       values: Seq[Any],
       predicates: Seq[String],
       rowKey: Boolean,
-      avroSchema: Option[String] = None): Unit = {
+      avroSchema: Option[String] = None,
+      encodedValues: Option[Seq[Array[Byte]]] = None): Unit = {
+    require(encodedValues.forall(_.size == values.size), "Expected one encoding per input value")
     val testTable = TableName.valueOf(s"type_aware_${name}_${if (rowKey) "key" else "column"}")
     val valueType =
       if (avroSchema.isDefined) "\"avro\":\"valueSchema\"" else s""""type":"$dataType""""
@@ -1686,7 +1688,9 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
       rows.foreach {
         row =>
           val index = row.getInt(2)
-          val key = if (rowKey) Utils.toBytes(row.get(0), field) else Bytes.toBytes(s"key$index")
+          def valueBytes: Array[Byte] =
+            encodedValues.fold(Utils.toBytes(row.get(0), field))(_(index))
+          val key = if (rowKey) valueBytes else Bytes.toBytes(s"key$index")
           val put = new Put(key)
           put.addColumn(
             Bytes.toBytes(columnFamily),
@@ -1694,12 +1698,22 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
             Bytes.toBytes(row.getString(1)))
           put.addColumn(Bytes.toBytes(columnFamily), Bytes.toBytes("safe"), Bytes.toBytes(index))
           if (!rowKey && !row.isNullAt(0)) {
-            put.addColumn(
-              Bytes.toBytes(columnFamily),
-              Bytes.toBytes("value"),
-              Utils.toBytes(row.get(0), field))
+            put.addColumn(Bytes.toBytes(columnFamily), Bytes.toBytes("value"), valueBytes)
           }
           table.put(put)
+      }
+      if (rowKey && field.dt == BooleanType) {
+        for (enabled <- Seq(true, false)) {
+          val settings = options + (HBaseSparkConf.PUSHDOWN_COLUMN_FILTER -> enabled.toString)
+          val builder = new HBaseScanBuilder(HBaseTableCatalog(settings).toDataType, settings)
+          builder.pushFilters(Array(EqualTo("value", true)))
+          val partitions = builder.build().toBatch.planInputPartitions()
+          assert(partitions.length == 1)
+          val partition = partitions.head.asInstanceOf[HBaseInputPartition]
+          assert(partition.points.isEmpty && partition.scanRanges.size == 1)
+          val range = partition.scanRanges.head
+          assert(range.lower.forall(_.b.isEmpty) && range.upper.isEmpty)
+        }
       }
       val combined = predicates ++ Seq(
         s"(${predicates.head}) AND safe >= 1",
@@ -1733,7 +1747,125 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
     }
   }
 
+  private def readPushedKeys(builder: HBaseScanBuilder): Seq[String] = {
+    builder.pruneColumns(StructType(Seq(StructField("key", StringType))))
+    val batch = builder.build().toBatch
+    val factory = batch.createReaderFactory()
+    batch.planInputPartitions().toSeq.flatMap {
+      partition =>
+        val reader = factory.createReader(partition)
+        val keys = scala.collection.mutable.ArrayBuffer.empty[String]
+        try {
+          while (reader.next()) keys += reader.get().getUTF8String(0).toString
+          keys.toSeq
+        } finally {
+          reader.close()
+        }
+    }
+  }
+
+  test("HBASE-30614 filter Boolean cells on the server before Spark rechecks them") {
+    val testTable = TableName.valueOf("boolean_pushdown")
+    val json = s"""{
+      |"table":{"namespace":"default", "name":"${testTable.getNameAsString}"},
+      |"rowkey":"key",
+      |"columns":{
+      |"key":{"cf":"rowkey", "col":"key", "type":"string"},
+      |"flag":{"cf":"$columnFamily", "col":"flag", "type":"boolean"}
+      |}}""".stripMargin
+    val options = Map(
+      HBaseTableCatalog.tableCatalog -> json,
+      HBaseSparkConf.HBASE_CONFIG_LOCATION -> configFile.getAbsolutePath)
+    val family = Bytes.toBytes(columnFamily)
+    val flag = Bytes.toBytes("flag")
+    val table = TEST_UTIL.createTable(testTable, family, 2)
+    try {
+      val puts = new java.util.ArrayList[Put]()
+      for (i <- 0 until 100) {
+        val put = new Put(Bytes.toBytes(s"r$i"))
+        if (i == 0) put.addColumn(family, flag, 1L, Array[Byte](0))
+        val bytes = if (i == 0) Array[Byte](1) else Array[Byte](0, 1)
+        puts.add(put.addColumn(family, flag, 2L, bytes))
+      }
+      table.put(puts)
+
+      // Read the connector output directly. A Spark SQL query would mask a missing filter.
+      def scan(filter: Filter, settings: Map[String, String] = options): Seq[String] = {
+        val builder = new HBaseScanBuilder(HBaseTableCatalog(settings).toDataType, settings)
+        builder.pushFilters(Array(filter))
+        readPushedKeys(builder)
+      }
+      val yes = EqualTo("flag", true)
+      val no = EqualTo("flag", false)
+      val falseKeys = (1 until 100).map(i => s"r$i").sorted
+      assert(scan(yes) == Seq("r0"))
+      assert(scan(yes, options + (HBaseSparkConf.MAX_VERSIONS -> "1")) == Seq("r0"))
+      assert(scan(no).sorted == falseKeys)
+      assert(scan(Not(yes)).sorted == falseKeys)
+      val point = EqualTo("key", "r0")
+      assert(scan(And(point, yes)) == Seq("r0"))
+      assert(scan(And(point, no)).isEmpty)
+      assert(scan(yes, options + (HBaseSparkConf.PUSHDOWN_COLUMN_FILTER -> "false")).size == 100)
+      for (encoder <- Seq(classOf[UnverifiedQueryEncoder].getName, "missing.QueryEncoder")) {
+        assert(scan(yes, options + (HBaseSparkConf.QUERY_ENCODER -> encoder)).size == 100)
+      }
+      val versions = options + (HBaseSparkConf.MAX_VERSIONS -> "2")
+      assert(scan(yes, versions).size == 100)
+
+      table.put(new Put(Bytes.toBytes("empty")).addColumn(family, flag, Array.empty[Byte]))
+      def keys(settings: Map[String, String], predicate: String): Seq[String] =
+        spark.read
+          .format("org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider")
+          .options(settings)
+          .load()
+          .filter(predicate)
+          .select("key")
+          .collect()
+          .map(_.getString(0))
+          .sorted
+          .toSeq
+      assert(keys(versions, "flag = true") == Seq("r0"))
+      assert(keys(options, "flag = false") == falseKeys)
+      assert(keys(options, "flag IS NULL") == Seq("empty"))
+      assert(keys(options, "flag = true OR flag IS NULL") == Seq("empty", "r0"))
+    } finally {
+      table.close()
+      TEST_UTIL.deleteTable(testTable)
+    }
+  }
+
   for (rowKey <- Seq(false, true)) {
+    test(s"HBASE-30614 Boolean comparisons match Spark, rowKey=$rowKey") {
+      checkTypeAwarePredicates(
+        "boolean",
+        "boolean",
+        Seq(true, true, false, true, true, false, true),
+        Seq(
+          "value = true",
+          "value >= true",
+          "value = false",
+          "value < true",
+          "value > false",
+          "value <= false",
+          "value >= false",
+          "value <= true",
+          "value > true",
+          "value < false",
+          "value = true OR id = 'id2'",
+          "id = 'id1' OR NOT value"),
+        rowKey,
+        // The connector's writer only emits 0xff for true.
+        encodedValues = Some(
+          Seq(
+            Array[Byte](1),
+            Array(0xff.toByte),
+            Array[Byte](0),
+            Array[Byte](2),
+            Array(0x80.toByte),
+            Array[Byte](0, 1),
+            Array[Byte](1, 0))))
+    }
+
     test(s"HBASE-30510 byte comparisons match Spark, rowKey=$rowKey") {
       checkTypeAwarePredicates(
         "byte",
@@ -1942,20 +2074,7 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
           options + (HBaseSparkConf.QUERY_BATCHSIZE -> batchSize))
         assert(builder.pushFilters(Array(filter)).toSeq == Seq(filter))
         assert(builder.pushedFilters().toSeq == Seq(filter))
-        builder.pruneColumns(StructType(Seq(StructField("key", StringType))))
-        val batch = builder.build().toBatch
-        val factory = batch.createReaderFactory()
-        val actual = batch.planInputPartitions().toSeq.flatMap {
-          partition =>
-            val reader = factory.createReader(partition)
-            val keys = scala.collection.mutable.ArrayBuffer.empty[String]
-            try {
-              while (reader.next()) keys += reader.get().getUTF8String(0).toString
-              keys.toSeq
-            } finally {
-              reader.close()
-            }
-        }
+        val actual = readPushedKeys(builder)
         assert(actual.sorted == expected, s"pushed filter=$filter batchSize=$batchSize")
       }
     } finally {
