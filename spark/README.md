@@ -89,6 +89,38 @@ and each row key must occur only once. Legacy DStream wrappers are not included.
   - if you cannot perform the server-side configuration, consider using `.option("hbase.spark.pushdown.columnfilter", false)`
 - The Scala library version must match the Scala version (2.11 or 2.12) used for compiling the connector.
 
+## Composite row keys in Spark 4
+
+Spark 4 encodes and decodes composite row keys in the order the key fields
+appear in `hbase.columns.mapping`. Adding a non-key column preserves that order.
+
+Spark 3 can encode the same mapping in a different order. Reusing it in
+Spark 4 can swap field values on reads and cause writes to create a second
+row or update the wrong row.
+
+Before using Spark 4 with an existing table, compare the HBase row key bytes
+of known records with their field values. For example, if `p=left` and
+`a=right` were stored as `right\x00left`, use `"rowkey": "a:p"` in a JSON
+catalog. Keep the original field types and non-key column mappings.
+
+```json
+{
+  "table": {"namespace": "default", "name": "example"},
+  "rowkey": "a:p",
+  "columns": {
+    "p": {"cf": "rowkey", "col": "p", "type": "string"},
+    "a": {"cf": "rowkey", "col": "a", "type": "string"},
+    "v": {"cf": "f", "col": "v", "type": "string"}
+  }
+}
+```
+
+Use the same `catalog` option for all readers and writers, including Spark 3
+jobs that share the table. Remove `hbase.table` and `hbase.columns.mapping`.
+Setting `hbase.table` triggers legacy conversion and overrides the catalog.
+A single catalog cannot handle mixed key orders or recover missing field
+boundaries. Reconcile such rows separately before migrating.
+
 ## Predicate pushdown limits
 
 Spark 3 and Spark 4 evaluate predicates in Spark when the connector cannot safely
