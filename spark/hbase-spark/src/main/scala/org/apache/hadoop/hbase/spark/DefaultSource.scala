@@ -374,7 +374,8 @@ case class HBaseRelation(
   override def buildScan(requiredColumns: Array[String], filters: Array[Filter]): RDD[Row] = {
 
     val hasNullCheck = filters.exists(PredicatePushdownSupport.containsNullCheck)
-    val pushDownTuple = buildPushDownPredicatesResource(filters)
+    val supported = supportedFilters(filters)
+    val pushDownTuple = buildPushDownPredicatesResource(supported)
     val pushDownRowKeyFilter = pushDownTuple._1
     var pushDownDynamicLogicExpression = pushDownTuple._2
     val valueArray = pushDownTuple._3
@@ -450,7 +451,8 @@ case class HBaseRelation(
       hbaseContext,
       pushDownFilterJava,
       requiredQualifierDefinitionList.seq,
-      hasNullCheck)
+      hasNullCheck,
+      supported.exists(BooleanComparison.contains))
     pushDownRowKeyFilter.points.foreach(hRdd.addPoint(_))
     pushDownRowKeyFilter.ranges.foreach(hRdd.addRange(_))
 
@@ -493,40 +495,44 @@ case class HBaseRelation(
     resultRDD
   }
 
-  def buildPushDownPredicatesResource(
-      filters: Array[Filter]): (RowKeyFilter, DynamicLogicExpression, Array[Array[Byte]]) = {
-    var superRowKeyFilter: RowKeyFilter = null
-    val queryValueList = new mutable.MutableList[Array[Byte]]
-    var superDynamicLogicExpression: DynamicLogicExpression = null
-
+  private def supportedFilters(filters: Array[Filter]): Array[Filter] = {
     def dataTypeOf(attr: String): Option[org.apache.spark.sql.types.DataType] =
       catalog.sMap.map
         .get(attr)
         .filter(
           field =>
-            !(catalog.getRowKey.size > 1 && field.isRowKey) &&
+            !(field.isRowKey && (catalog.getRowKey.size > 1 || field.dt == BooleanType)) &&
               field.avroSchema.isEmpty && field.serdes.isEmpty)
         .map(_.dt)
 
     // Reject before encoding or pruning: Spark's residual filter cannot restore excluded rows.
-    filters
-      .filter(
-        PredicatePushdownSupport
-          .isSupported(_, dataTypeOf, encoder.getClass == classOf[NaiveEncoder]))
-      .foreach(
-        f => {
-          val rowKeyFilter = new RowKeyFilter()
-          val logicExpression = transverseFilterTree(rowKeyFilter, queryValueList, f)
-          if (superDynamicLogicExpression == null) {
-            superDynamicLogicExpression = logicExpression
-            superRowKeyFilter = rowKeyFilter
-          } else {
-            superDynamicLogicExpression =
-              new AndLogicExpression(superDynamicLogicExpression, logicExpression)
-            superRowKeyFilter.mergeIntersect(rowKeyFilter)
-          }
+    val naiveEncoder = encoder.getClass == classOf[NaiveEncoder]
+    // A custom encoder may fall back to NaiveEncoder on the client alone.
+    val allowBoolean = encoderClsName == HBaseSparkConf.DEFAULT_QUERY_ENCODER &&
+      maxVersions.forall(_ == 1)
+    filters.filter(PredicatePushdownSupport.isSupported(_, dataTypeOf, naiveEncoder, allowBoolean))
+  }
 
-        })
+  private def buildPushDownPredicatesResource(
+      filters: Array[Filter]): (RowKeyFilter, DynamicLogicExpression, Array[Array[Byte]]) = {
+    var superRowKeyFilter: RowKeyFilter = null
+    val queryValueList = new mutable.MutableList[Array[Byte]]
+    var superDynamicLogicExpression: DynamicLogicExpression = null
+
+    filters.foreach(
+      f => {
+        val rowKeyFilter = new RowKeyFilter()
+        val logicExpression = transverseFilterTree(rowKeyFilter, queryValueList, f)
+        if (superDynamicLogicExpression == null) {
+          superDynamicLogicExpression = logicExpression
+          superRowKeyFilter = rowKeyFilter
+        } else {
+          superDynamicLogicExpression =
+            new AndLogicExpression(superDynamicLogicExpression, logicExpression)
+          superRowKeyFilter.mergeIntersect(rowKeyFilter)
+        }
+
+      })
 
     val queryValueArray = queryValueList.toArray
 
@@ -554,6 +560,9 @@ case class HBaseRelation(
       valueArray: mutable.MutableList[Array[Byte]],
       filter: Filter): DynamicLogicExpression = {
     filter match {
+      case BooleanComparison(attr, value) =>
+        valueArray += BooleanComparison.boundary(encoder)
+        BooleanComparison.expression(attr, value, valueArray.length - 1)
       case EqualTo(attr, value) =>
         val field = catalog.getField(attr)
         if (field != null) {

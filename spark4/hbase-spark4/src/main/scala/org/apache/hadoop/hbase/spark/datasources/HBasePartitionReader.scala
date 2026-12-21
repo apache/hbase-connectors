@@ -20,6 +20,7 @@ package org.apache.hadoop.hbase.spark.datasources
 import java.util.ArrayList
 import org.apache.hadoop.hbase.{CellUtil, TableName}
 import org.apache.hadoop.hbase.client.{Get, Query, Result, ResultScanner, Scan, Table}
+import org.apache.hadoop.hbase.filter.{Filter => HBaseFilter}
 import org.apache.hadoop.hbase.spark.{AndLogicExpression, DynamicLogicExpression, EqualLogicExpression, GreaterThanLogicExpression, GreaterThanOrEqualLogicExpression, HBaseConnectionCache, IsNullLogicExpression, LessThanLogicExpression, LessThanOrEqualLogicExpression, Logging, OrLogicExpression, PassThroughLogicExpression, PushdownMappedField, SmartConnection, SparkSQLPushDownFilter, StartsWithLogicExpression}
 import org.apache.hadoop.hbase.util.Bytes
 import org.apache.spark.sql.Row
@@ -67,7 +68,12 @@ class HBasePartitionReader(
 
   private val requiredFields = requiredSchema.fieldNames.map(catalog.sMap.getField(_))
   private val filterFields = extractFilterFields(pushedFilters)
-  private val pushDownFilter: Option[SparkSQLPushDownFilter] = buildPushDownFilter()
+  private val pushDownFilter: Option[HBaseFilter] = buildPushDownFilter().map {
+    filter =>
+      if (pushedFilters.exists(BooleanComparison.contains))
+        BooleanComparison.latestVersionOnly(filter)
+      else filter
+  }
   private val keyFields = catalog.getRowKey
 
   // Spark registers close() only after createReader returns, so a constructor that throws must
@@ -349,6 +355,7 @@ class HBasePartitionReader(
   private def extractFilterFields(filters: Array[Filter]): Array[Field] = {
     val fields = new ListBuffer[Field]()
     def extract(f: Filter): Unit = f match {
+      case BooleanComparison(attr, _) => catalog.sMap.map.get(attr).foreach(fields += _)
       case EqualTo(attr, _) => catalog.sMap.map.get(attr).foreach(fields += _)
       case LessThan(attr, _) => catalog.sMap.map.get(attr).foreach(fields += _)
       case GreaterThan(attr, _) => catalog.sMap.map.get(attr).foreach(fields += _)
@@ -377,6 +384,7 @@ class HBasePartitionReader(
       filter: Filter,
       encoder: BytesEncoder): Unit = {
     filter match {
+      case BooleanComparison(_, _) => values += BooleanComparison.boundary(encoder)
       case EqualTo(attr, value) =>
         val field = catalog.sMap.map.get(attr).orNull
         if (field != null) values += Utils.toBytes(value, field)
@@ -409,6 +417,10 @@ class HBasePartitionReader(
     var idx = 0
     def buildExpression(filter: Filter): DynamicLogicExpression = {
       filter match {
+        case BooleanComparison(attr, value) =>
+          val expr = BooleanComparison.expression(attr, value, idx)
+          idx += 1
+          expr
         case EqualTo(attr, _) =>
           val field = catalog.sMap.map.get(attr).orNull
           if (field != null) { val i = idx; idx += 1; new EqualLogicExpression(attr, i, false) }
