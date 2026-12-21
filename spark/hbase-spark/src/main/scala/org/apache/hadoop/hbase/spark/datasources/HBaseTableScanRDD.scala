@@ -99,11 +99,8 @@ class HBaseTableScanRDD(
       ps.foreach(x => logDebug(x.toString))
     }
     regions.release()
-    if (relation.batchNum > 0 && (hasNullCheck || filter.nonEmpty) &&
-      ps.exists(_.scanRanges.nonEmpty)) {
-      logInfo(
-        s"Ignoring ${HBaseSparkConf.QUERY_BATCHSIZE}=${relation.batchNum} because " +
-          "predicate evaluation requires complete rows")
+    if (ps.exists(_.scanRanges.nonEmpty)) {
+      relation.logIgnoredBatchSize()
     }
     ShutdownHookManager.affixShutdownHook(
       new Thread() {
@@ -206,7 +203,7 @@ class HBaseTableScanRDD(
     }
     scan.setCacheBlocks(relation.blockCacheEnable)
     // Both pushed row filters and residual NULL checks need complete rows.
-    if (!hasNullCheck && filter.isEmpty) scan.setBatch(relation.batchNum)
+    // Even without filters, cell batching would turn one HBase row into multiple Spark rows.
     scan.setCaching(relation.cacheSize)
     filter.foreach(scan.setFilter(_))
     scan

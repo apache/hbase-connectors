@@ -1910,6 +1910,52 @@ class DefaultSourceSuite
     }
   }
 
+  test("HBASE-30720 SQL scans return one complete row regardless of cell batch size") {
+    LatestHBaseContextCache.latest = suiteHBaseContext
+    val name = TableName.valueOf("sql_cell_batching")
+    val family = Bytes.toBytes(columnFamily)
+    val table = TEST_UTIL.createTable(name, family)
+    try {
+      val rows = Seq(("r1", "match", true), ("r2", "other", false), ("r3", "skip", false))
+      rows.foreach {
+        case (key, id, flag) =>
+          val put = new Put(Bytes.toBytes(key))
+          put.addColumn(family, Bytes.toBytes("id"), Bytes.toBytes(id))
+          put.addColumn(family, Bytes.toBytes("flag"), Bytes.toBytes(flag))
+          table.put(put)
+      }
+      // COUNT(*) and key-only scans also see cells outside the mapping.
+      table.put(
+        new Put(Bytes.toBytes("r1")).addColumn(family, Bytes.toBytes("extra"), Bytes.toBytes(1)))
+
+      for (enabled <- Seq(false, true); batchSize <- Seq(1, 2)) {
+        withClue(s"pushdown=$enabled batchSize=$batchSize: ") {
+          val data = sqlContext.read
+            .format("org.apache.hadoop.hbase.spark")
+            .option(HBaseTableCatalog.TABLE_KEY, name.getNameAsString)
+            .option(
+              HBaseTableCatalog.SCHEMA_COLUMNS_MAPPING_KEY,
+              s"rk STRING :key, id STRING $columnFamily:id, flag BOOLEAN $columnFamily:flag")
+            .option(HBaseSparkConf.QUERY_BATCHSIZE, batchSize.toString)
+            .option(HBaseSparkConf.PUSHDOWN_COLUMN_FILTER, enabled.toString)
+            .load()
+          assert(data.count() == rows.size)
+          assert(data.select("rk").collect().map(_.getString(0)).sorted.toSeq == rows.map(_._1))
+          val actual = data.select("rk", "id", "flag").collect().sortBy(_.getString(0))
+          assert(actual.toSeq == rows.map { case (key, id, flag) => Row(key, id, flag) })
+          // The second predicate stays in Spark even when column pushdown is enabled.
+          for (predicate <- Seq("flag = true OR id = 'other'", "length(id) = 5 OR flag = true")) {
+            val ids = data.filter(predicate).select("id").orderBy("id")
+            assert(ids.collect().toSeq == Seq(Row("match"), Row("other")), predicate)
+          }
+        }
+      }
+    } finally {
+      table.close()
+      TEST_UTIL.deleteTable(name)
+    }
+  }
+
   test("HBASE-30510 filters preserve complete rows across batching and pread switches") {
     val testTable = TableName.valueOf("type_aware_sparse_null")
     val json = s"""{
@@ -1992,7 +2038,8 @@ class DefaultSourceSuite
         assert(actual == expected, s"pushdown=$enabled batchSize=$batchSize predicate=$predicate")
       }
 
-      // Bypass Catalyst so inferred IsNotNull filters cannot hide the non-NULL batch guard.
+      // Bypass Catalyst so inferred IsNotNull filters cannot hide a batching regression
+      // when only a non-NULL equality predicate is pushed.
       for (batchSize <- Seq(-1, 0, 1, 2)) {
         val relation = HBaseRelation(
           options +

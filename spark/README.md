@@ -136,13 +136,17 @@ prefix and NULL checks are checked separately. Disabling
 `hbase.spark.pushdown.columnfilter` retains safe row-key pruning.
 
 In Spark 3, NULL checks in residual predicates prevent qualifier pruning for
-Scan and Get operations. Scans with NULL checks or a server-side SQL filter
-disable cell batching (`hbase.spark.query.batchsize`) so predicates can see
-complete rows. A message is logged at INFO when a positive batch size is ignored.
+Scan and Get operations.
 
 Spark 4 Scan and Get operations read all visible cells to preserve sparse rows
 with missing projected qualifiers, at the cost of reading additional data.
-Spark 4 scans ignore `hbase.spark.query.batchsize` so each result is a complete row.
+
+Spark 3 and Spark 4 SQL scans ignore `hbase.spark.query.batchsize`. Each HBase
+`Result` becomes one Spark row, so splitting a row into cell batches would
+return incomplete rows and inflate counts. Spark 3 logs an INFO message when
+a scan ignores a positive batch size. Reading a complete wide row can require
+more client memory. Use `hbase.spark.query.cachedrows` to tune the number of
+rows cached by the scanner.
 
 The SQL pushdown filter declares that it needs complete rows, including when
 scanner limits or PREAD switching would otherwise produce partial results.
