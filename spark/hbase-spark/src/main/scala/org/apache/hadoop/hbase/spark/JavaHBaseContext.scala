@@ -23,7 +23,7 @@ import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.hbase.TableName
 import org.apache.hadoop.hbase.client.{Connection, Delete, Get, Put, Result, Scan}
 import org.apache.hadoop.hbase.io.ImmutableBytesWritable
-import org.apache.hadoop.hbase.util.Pair
+import org.apache.hadoop.hbase.util.{Pair, RegionSplitter}
 import org.apache.spark.api.java.{JavaRDD, JavaSparkContext}
 import org.apache.spark.api.java.function.{FlatMapFunction, Function, VoidFunction}
 import org.apache.spark.streaming.api.java.JavaDStream
@@ -398,6 +398,30 @@ class JavaHBaseContext(@transient val jsc: JavaSparkContext, @transient val conf
    */
   def hbaseRDD(tableName: TableName, scans: Scan): JavaRDD[(ImmutableBytesWritable, Result)] = {
     JavaRDD.fromRDD(hbaseContext.hbaseRDD(tableName, scans))
+  }
+
+  /**
+   * Reads an existing snapshot with one split per region. The connector cleans up the restore
+   * data under hbase.spark.snapshot.restore.dir when the Spark application ends.
+   */
+  def hbaseSnapshotRDD(
+      snapshotName: String,
+      scan: Scan): JavaRDD[(ImmutableBytesWritable, Result)] = {
+    JavaRDD.fromRDD(hbaseContext.hbaseSnapshotRDD(snapshotName, scan))
+  }
+
+  /**
+   * Reads an existing snapshot with configurable splits per region. Supply a split algorithm
+   * when requesting more than one split per region.
+   */
+  def hbaseSnapshotRDD(
+      snapshotName: String,
+      scan: Scan,
+      splitAlgorithm: RegionSplitter.SplitAlgorithm,
+      numSplitsPerRegion: Int): JavaRDD[(ImmutableBytesWritable, Result)] = {
+    JavaRDD.fromRDD(
+      hbaseContext
+        .hbaseSnapshotRDD(snapshotName, scan, splitAlgorithm, numSplitsPerRegion))
   }
 
   /**

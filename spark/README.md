@@ -78,6 +78,36 @@ must subsequently import them, for example with `LoadIncrementalHFiles.doBulkLoa
 For `bulkLoadThinRows`, each input record must contain all cells for its row key,
 and each row key must occur only once. Legacy DStream wrappers are not included.
 
+## Reading an HBase snapshot
+
+With Spark 3 or Spark 4, call the Scala or Java `hbaseSnapshotRDD` API to scan
+an existing snapshot directly from the filesystem. For example, in Scala:
+
+```scala
+import org.apache.hadoop.hbase.client.Scan
+
+val rows = hbaseContext.hbaseSnapshotRDD("daily_snapshot", new Scan())
+val count = rows.count()
+```
+
+The driver prepares restore data when you create the RDD. The driver and executors
+need read access to the snapshot and referenced HFiles. Set
+`hbase.spark.snapshot.restore.dir` in the HBase configuration to choose a writable
+base directory on the snapshot filesystem outside `hbase.rootdir`. For example,
+when using Spark's Hadoop configuration, pass
+`--conf spark.hadoop.hbase.spark.snapshot.restore.dir=/tmp/snapshot-scan`.
+
+By default, the connector uses `snapshot-scan` under `hbase.fs.tmp.dir`, which
+defaults to `/user/<user.name>/hbase-staging`. Each HBase context creates its
+own subdirectory directly under the selected base. The connector removes only
+that subdirectory when the Spark application ends. An abrupt driver exit may
+leave restore data behind.
+
+The default uses one split per region. The overload that accepts a split
+algorithm and a split count lets you change that parallelism.
+Snapshot scans disable HBase block-locality discovery and scan metrics for that
+read.
+
 ## Configuration and Installation
 **Client-side** (Spark) configuration:
 - The HBase configuration file `hbase-site.xml` should be made available to Spark, it can be copied to `$SPARK_CONF_DIR` (default is $SPARK_HOME/conf`)
