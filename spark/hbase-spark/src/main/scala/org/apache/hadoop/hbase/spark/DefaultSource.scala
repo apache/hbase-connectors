@@ -359,6 +359,14 @@ case class HBaseRelation(
     Row.fromSeq(fields.map(unionedRow.get(_).getOrElse(null)))
   }
 
+  private[spark] def logIgnoredBatchSize(): Unit = {
+    if (batchNum > 0) {
+      logInfo(
+        s"Ignoring ${HBaseSparkConf.QUERY_BATCHSIZE}=$batchNum because " +
+          "Spark SQL scans require complete rows")
+    }
+  }
+
   /**
    * Here we are building the functionality to populate the resulting RDD[Row]
    * Here is where we will do the following:
@@ -469,16 +477,12 @@ case class HBaseRelation(
     }
 
     if (resultRDD == null) {
+      logIgnoredBatchSize()
       val scan = new Scan()
       scan.setCacheBlocks(blockCacheEnable)
       scan.setCaching(cacheSize)
       if (!hasNullCheck) {
-        scan.setBatch(batchNum)
         requiredQualifierDefinitionList.foreach(d => scan.addColumn(d.cfBytes, d.colBytes))
-      } else if (batchNum > 0) {
-        logInfo(
-          s"Ignoring ${HBaseSparkConf.QUERY_BATCHSIZE}=$batchNum because " +
-            "predicate evaluation requires complete rows")
       }
 
       val rdd = hbaseContext
