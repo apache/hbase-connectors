@@ -1700,6 +1700,64 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
     }
   }
 
+  test("HBASE-30614 Boolean OR with IS NULL on another column keeps rows with empty strings") {
+    val testTable = TableName.valueOf("boolean_or_null")
+    val json = s"""{
+      |"table":{"namespace":"default", "name":"${testTable.getNameAsString}"},
+      |"rowkey":"key",
+      |"columns":{
+      |"key":{"cf":"rowkey", "col":"key", "type":"string"},
+      |"flag":{"cf":"$columnFamily", "col":"flag", "type":"boolean"},
+      |"note":{"cf":"$columnFamily", "col":"note", "type":"string"}
+      |}}""".stripMargin
+    val provider = "org.apache.hadoop.hbase.spark.datasources.HBaseTableProvider"
+    val options = Map(
+      HBaseTableCatalog.tableCatalog -> json,
+      HBaseSparkConf.HBASE_CONFIG_LOCATION -> configFile.getAbsolutePath)
+    val family = Bytes.toBytes(columnFamily)
+    val table = TEST_UTIL.createTable(testTable, family)
+    try {
+      val sql = spark
+      import sql.implicits._
+      Seq(
+        ("emptyNote", true, ""),
+        ("missingNote", true, null),
+        ("falseFlag", false, "x"),
+        ("neither", true, "x"))
+        .toDF("key", "flag", "note")
+        .write
+        .format(provider)
+        .options(options)
+        .mode("append")
+        .save()
+
+      // The connector reads both notes as null, but only one has a cell in HBase.
+      def note(key: String): Array[Byte] =
+        table.get(new Get(Bytes.toBytes(key))).getValue(family, Bytes.toBytes("note"))
+      val empty = note("emptyNote")
+      assert(empty != null && empty.isEmpty)
+      assert(note("missingNote") == null)
+
+      for (enabled <- Seq(false, true)) {
+        val keys = sql.read
+          .format(provider)
+          .options(options)
+          .option(HBaseSparkConf.PUSHDOWN_COLUMN_FILTER, enabled.toString)
+          .load()
+          .filter("flag = false OR note IS NULL")
+          .select("key")
+          .collect()
+          .map(_.getString(0))
+          .sorted
+          .toSeq
+        assert(keys == Seq("emptyNote", "falseFlag", "missingNote"), s"pushdown=$enabled")
+      }
+    } finally {
+      table.close()
+      TEST_UTIL.deleteTable(testTable)
+    }
+  }
+
   test("HBASE-30614 filter Boolean cells on the server before Spark rechecks them") {
     val testTable = TableName.valueOf("boolean_pushdown")
     val json = s"""{

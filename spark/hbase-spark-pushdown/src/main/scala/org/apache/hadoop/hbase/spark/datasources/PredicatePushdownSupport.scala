@@ -61,8 +61,9 @@ private[spark] object PredicatePushdownSupport {
     def supportsRange(attr: String, value: Any): Boolean =
       isNaiveEncoder && hasSafeLiteral(attr, value) && !dataTypeOf(attr).contains(ByteType)
 
-    // The server treats empty cells as present, but Spark decodes them as null (HBASE-30575).
-    // Pushing e.g. flag = true OR flag IS NULL could otherwise discard an empty cell.
+    // Check the whole predicate because IS NULL can refer to a different column.
+    // For flag = false OR note IS NULL, Spark keeps (true, "") because the reader
+    // decodes the empty note as null. The server sees a present cell (HBASE-30575).
     lazy val referencesBoolean = filter.references.exists(a => dataTypeOf(a).contains(BooleanType))
 
     def supported(f: Filter): Boolean = f match {
