@@ -136,11 +136,16 @@ prefix and NULL checks are checked separately. Disabling
 `hbase.spark.pushdown.columnfilter` retains safe row-key pruning.
 
 For Boolean columns, readers treat a nonzero first byte as true. With the built-in
-`NaiveEncoder` and single-version reads, the connector uses `>= 0x01` for true
-and `< 0x01` for false. It skips older versions of each qualifier so that the
-filter sees the same value as Spark. Spark rechecks the original predicate
-and treats empty cells as NULL. Boolean row-key comparisons stay in Spark
-because a single lookup for `0xff` would miss other encodings of true.
+`NaiveEncoder`, the connector uses `>= 0x01` for true and `< 0x01` for false.
+Spark rechecks the original predicate and treats empty cells as NULL. Boolean
+row-key comparisons stay in Spark because a single lookup for `0xff` would miss
+other encodings of true.
+
+Pushed predicates compare the newest version of each qualifier within the query's
+time range, which is the value Spark reads, also when `hbase.spark.query.maxVersions`
+is greater than 1. Older pushdown filters compared the oldest version the column
+family retains, so on families with `VERSIONS` greater than 1 they could drop
+matching rows. Deploy the updated pushdown filter on the RegionServers as well.
 
 In Spark 3, NULL checks in residual predicates prevent qualifier pruning for
 Scan and Get operations. Scans with NULL checks or a server-side SQL filter

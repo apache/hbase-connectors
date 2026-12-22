@@ -20,7 +20,6 @@ package org.apache.hadoop.hbase.spark.datasources
 import java.util.ArrayList
 import org.apache.hadoop.hbase.{CellUtil, TableName}
 import org.apache.hadoop.hbase.client.{Get, Query, Result, ResultScanner, Scan, Table}
-import org.apache.hadoop.hbase.filter.{Filter => HBaseFilter}
 import org.apache.hadoop.hbase.spark.{AndLogicExpression, DynamicLogicExpression, EqualLogicExpression, GreaterThanLogicExpression, GreaterThanOrEqualLogicExpression, HBaseConnectionCache, IsNullLogicExpression, LessThanLogicExpression, LessThanOrEqualLogicExpression, Logging, OrLogicExpression, PassThroughLogicExpression, PushdownMappedField, SmartConnection, SparkSQLPushDownFilter, StartsWithLogicExpression}
 import org.apache.hadoop.hbase.util.Bytes
 import org.apache.spark.sql.Row
@@ -68,12 +67,7 @@ class HBasePartitionReader(
 
   private val requiredFields = requiredSchema.fieldNames.map(catalog.sMap.getField(_))
   private val filterFields = extractFilterFields(pushedFilters)
-  private val pushDownFilter: Option[HBaseFilter] = buildPushDownFilter().map {
-    filter =>
-      if (pushedFilters.exists(BooleanComparison.contains))
-        BooleanComparison.latestVersionOnly(filter)
-      else filter
-  }
+  private val pushDownFilter: Option[SparkSQLPushDownFilter] = buildPushDownFilter()
   private val keyFields = catalog.getRowKey
 
   // Spark registers close() only after createReader returns, so a constructor that throws must

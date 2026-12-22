@@ -137,8 +137,11 @@ public class SparkSQLPushDownFilter extends FilterBase {
       String columnName = qualifierColumnMap.get(new ByteArrayComparable(c.getQualifierArray(),
         c.getQualifierOffset(), c.getQualifierLength()));
 
+      // With a filter set, HBase applies the query's version limit after filterCell, so every
+      // version the family retains reaches this method, newest first. Keep the newest one, which
+      // is the value the readers decode (Result.getColumnLatestCell).
       if (columnName != null) {
-        columnToCurrentRowValueMap.put(columnName,
+        columnToCurrentRowValueMap.putIfAbsent(columnName,
           new ByteArrayComparable(c.getValueArray(), c.getValueOffset(), c.getValueLength()));
       }
     }
@@ -157,10 +160,12 @@ public class SparkSQLPushDownFilter extends FilterBase {
     try {
       boolean result =
         dynamicLogicExpression.execute(columnToCurrentRowValueMap, valueFromQueryArray);
-      columnToCurrentRowValueMap = null;
       return !result;
     } catch (Throwable e) {
       log.error("Error running dynamic logic on row", e);
+    } finally {
+      // filterCell keeps the first value per column, so a leftover map would mask the next row
+      columnToCurrentRowValueMap = null;
     }
     return false;
   }

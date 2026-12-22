@@ -19,7 +19,6 @@ package org.apache.hadoop.hbase.spark.datasources
 
 import java.util.ArrayList
 import org.apache.hadoop.hbase.client._
-import org.apache.hadoop.hbase.filter.Filter
 import org.apache.hadoop.hbase.spark._
 import org.apache.hadoop.hbase.spark.datasources.HBaseResources._
 import org.apache.hadoop.hbase.spark.hbase._
@@ -35,8 +34,7 @@ class HBaseTableScanRDD(
     val hbaseContext: HBaseContext,
     @transient val filter: Option[SparkSQLPushDownFilter] = None,
     val columns: Seq[Field] = Seq.empty,
-    hasNullCheck: Boolean = false,
-    hasBooleanComparison: Boolean = false)
+    hasNullCheck: Boolean = false)
     extends RDD[Result](relation.sqlContext.sparkContext, Nil) {
   private def sparkConf = SparkEnv.get.conf
   @transient var ranges = Seq.empty[Range]
@@ -131,7 +129,7 @@ class HBaseTableScanRDD(
   private def buildGets(
       tbr: TableResource,
       g: Seq[Array[Byte]],
-      filter: Option[Filter],
+      filter: Option[SparkSQLPushDownFilter],
       columns: Seq[Field],
       hbaseContext: HBaseContext): Iterator[Result] = {
     g.grouped(relation.bulkGetSize).flatMap {
@@ -187,7 +185,10 @@ class HBaseTableScanRDD(
     iterator
   }
 
-  private def buildScan(range: Range, filter: Option[Filter], columns: Seq[Field]): Scan = {
+  private def buildScan(
+      range: Range,
+      filter: Option[SparkSQLPushDownFilter],
+      columns: Seq[Field]): Scan = {
     val scan = (range.lower, range.upper) match {
       case (Some(Bound(a, b)), Some(Bound(c, d))) =>
         new Scan().withStartRow(a, b).withStopRow(c, d)
@@ -242,9 +243,7 @@ class HBaseTableScanRDD(
 
   override def compute(split: Partition, context: TaskContext): Iterator[Result] = {
     val partition = split.asInstanceOf[HBaseScanPartition]
-    val filter = SerializedFilter.fromSerializedFilter(partition.sf).map {
-      f => if (hasBooleanComparison) BooleanComparison.latestVersionOnly(f) else f
-    }
+    val filter = SerializedFilter.fromSerializedFilter(partition.sf)
     val scans = partition.scanRanges
       .map(buildScan(_, filter, columns))
     val tableResource = TableResource(relation)

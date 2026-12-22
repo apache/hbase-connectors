@@ -27,7 +27,7 @@ import org.apache.hadoop.hbase.util.Bytes
 import org.apache.spark.{SparkConf, SparkContext}
 import org.apache.spark.sql.{DataFrame, Row, SQLContext}
 import org.apache.spark.sql.functions._
-import org.apache.spark.sql.sources.{And, EqualTo, Filter, Not, Or}
+import org.apache.spark.sql.sources.{And, EqualTo, Filter, GreaterThan, Not, Or}
 import org.apache.spark.sql.types.{BooleanType, IntegerType, StringType, StructField, StructType}
 import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach, FunSuite}
 import org.xml.sax.SAXParseException
@@ -1924,7 +1924,8 @@ class DefaultSourceSuite
         assert(scan(yes, options + (HBaseSparkConf.QUERY_ENCODER -> encoder)).size == 100)
       }
       val versions = options + (HBaseSparkConf.MAX_VERSIONS -> "2")
-      assert(scan(yes, versions).size == 100)
+      assert(scan(yes, versions) == Seq("r0"))
+      assert(scan(no, versions).sorted == falseKeys)
 
       table.put(new Put(Bytes.toBytes("empty")).addColumn(family, flag, Array.empty[Byte]))
       def keys(settings: Map[String, String], predicate: String): Seq[String] =
@@ -1942,6 +1943,63 @@ class DefaultSourceSuite
       assert(keys(options, "flag = false") == falseKeys)
       assert(keys(options, "flag IS NULL") == Seq("empty"))
       assert(keys(options, "flag = true OR flag IS NULL") == Seq("empty", "r0"))
+    } finally {
+      table.close()
+      TEST_UTIL.deleteTable(testTable)
+    }
+  }
+
+  test("HBASE-30745 pushed filters compare the newest version on multi-version families") {
+    val testTable = TableName.valueOf("multi_version_pushdown")
+    val json = s"""{
+      |"table":{"namespace":"default", "name":"${testTable.getNameAsString}"},
+      |"rowkey":"key",
+      |"columns":{
+      |"key":{"cf":"rowkey", "col":"key", "type":"string"},
+      |"n":{"cf":"$columnFamily", "col":"n", "type":"int"}
+      |}}""".stripMargin
+    val options = Map(HBaseTableCatalog.tableCatalog -> json)
+    LatestHBaseContextCache.latest = suiteHBaseContext
+    val family = Bytes.toBytes(columnFamily)
+    val n = Bytes.toBytes("n")
+    val table = TEST_UTIL.createTable(testTable, family, 2)
+    try {
+      // Each row holds (oldest, newest) at timestamps 1 and 2.
+      val puts = new java.util.ArrayList[Put]()
+      for ((key, (oldest, newest)) <- Seq("n5" -> (3, 5), "n3" -> (5, 3))) {
+        puts.add(
+          new Put(Bytes.toBytes(key))
+            .addColumn(family, n, 1L, Bytes.toBytes(oldest))
+            .addColumn(family, n, 2L, Bytes.toBytes(newest)))
+      }
+      table.put(puts)
+
+      // Read the connector output directly. A Spark SQL query would mask a wrong filter.
+      def scan(filter: Filter, settings: Map[String, String]): Seq[String] = {
+        HBaseRelation(settings, None)(sqlContext)
+          .buildScan(Array("key", "n"), Array(filter))
+          .collect()
+          .map(_.getString(0))
+          .sorted
+          .toSeq
+      }
+      for (maxVersions <- Seq(None, Some("1"), Some("2"))) {
+        val settings = options ++ maxVersions.map(HBaseSparkConf.MAX_VERSIONS -> _)
+        val clue = s"maxVersions=$maxVersions"
+        assert(scan(EqualTo("n", 5), settings) == Seq("n5"), clue)
+        assert(scan(EqualTo("n", 3), settings) == Seq("n3"), clue)
+        assert(scan(GreaterThan("n", 4), settings) == Seq("n5"), clue)
+        val point = EqualTo("key", "n5")
+        assert(scan(And(point, EqualTo("n", 5)), settings) == Seq("n5"), clue)
+        assert(scan(And(point, EqualTo("n", 3)), settings).isEmpty, clue)
+      }
+
+      // Versions outside the time range never reach the filter.
+      val oldest = options ++ Map(
+        HBaseSparkConf.TIMERANGE_START -> "0",
+        HBaseSparkConf.TIMERANGE_END -> "2")
+      assert(scan(EqualTo("n", 3), oldest) == Seq("n5"))
+      assert(scan(EqualTo("n", 5), oldest) == Seq("n3"))
     } finally {
       table.close()
       TEST_UTIL.deleteTable(testTable)

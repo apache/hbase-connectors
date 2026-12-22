@@ -451,8 +451,7 @@ case class HBaseRelation(
       hbaseContext,
       pushDownFilterJava,
       requiredQualifierDefinitionList.seq,
-      hasNullCheck,
-      supported.exists(BooleanComparison.contains))
+      hasNullCheck)
     pushDownRowKeyFilter.points.foreach(hRdd.addPoint(_))
     pushDownRowKeyFilter.ranges.foreach(hRdd.addRange(_))
 
@@ -508,8 +507,7 @@ case class HBaseRelation(
     // Reject before encoding or pruning: Spark's residual filter cannot restore excluded rows.
     val naiveEncoder = encoder.getClass == classOf[NaiveEncoder]
     // A custom encoder may fall back to NaiveEncoder on the client alone.
-    val allowBoolean = encoderClsName == HBaseSparkConf.DEFAULT_QUERY_ENCODER &&
-      maxVersions.forall(_ == 1)
+    val allowBoolean = encoderClsName == HBaseSparkConf.DEFAULT_QUERY_ENCODER
     filters.filter(PredicatePushdownSupport.isSupported(_, dataTypeOf, naiveEncoder, allowBoolean))
   }
 
