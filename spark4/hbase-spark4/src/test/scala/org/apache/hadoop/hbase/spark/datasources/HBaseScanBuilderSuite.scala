@@ -62,7 +62,7 @@ class HBaseScanBuilderSuite extends AnyFunSuite {
     new HBaseScanBuilder(HBaseTableCatalog(options).toDataType, options)
   }
 
-  test("HBASE-30614 only single-version Boolean columns support binary comparisons") {
+  test("HBASE-30614 Boolean columns support binary comparisons with the built-in encoder") {
     val yes = EqualTo("value", true)
     val no = Not(yes)
     val key = EqualTo("key", true)
@@ -89,14 +89,14 @@ class HBaseScanBuilderSuite extends AnyFunSuite {
       LessThanOrEqual("value", true),
       GreaterThanOrEqual("value", false))
     val filters = supported ++ residual
-    for (options <- Seq(Map.empty[String, String], Map(HBaseSparkConf.MAX_VERSIONS -> "1"))) {
+    for (maxVersions <- Seq(None, Some("1"), Some("2"))) {
+      val options = maxVersions.map(HBaseSparkConf.MAX_VERSIONS -> _).toMap
       val builder = typedBuilder("boolean", extraOptions = options)
       assert(builder.pushFilters(filters).sameElements(filters))
       assert(builder.pushedFilters().sameElements(supported))
     }
     for (builder <- Seq(
         typedBuilder("boolean", pushDown = false),
-        typedBuilder("boolean", extraOptions = Map(HBaseSparkConf.MAX_VERSIONS -> "2")),
         typedBuilder(
           "boolean",
           extraOptions =

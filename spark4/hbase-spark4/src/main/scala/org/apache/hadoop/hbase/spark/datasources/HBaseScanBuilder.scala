@@ -67,10 +67,8 @@ class HBaseScanBuilder(schema: StructType, properties: Map[String, String])
         .map(_.dt)
 
     val naiveEncoder = encoder.getClass == classOf[NaiveEncoder]
-    val maxVersions = properties.get(HBaseSparkConf.MAX_VERSIONS).map(_.toInt)
     // A custom encoder may fall back to NaiveEncoder on the client alone.
-    val allowBoolean = encoderClsName == HBaseSparkConf.DEFAULT_QUERY_ENCODER &&
-      maxVersions.forall(_ == 1)
+    val allowBoolean = encoderClsName == HBaseSparkConf.DEFAULT_QUERY_ENCODER
     val supported =
       filters.filter(
         PredicatePushdownSupport.isSupported(_, dataTypeOf, naiveEncoder, allowBoolean))

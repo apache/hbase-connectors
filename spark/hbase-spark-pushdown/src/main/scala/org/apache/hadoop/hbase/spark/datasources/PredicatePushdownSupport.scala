@@ -17,7 +17,6 @@
  */
 package org.apache.hadoop.hbase.spark.datasources
 
-import org.apache.hadoop.hbase.filter.{ColumnPaginationFilter, Filter => HBaseFilter, FilterList}
 import org.apache.hadoop.hbase.spark.{DynamicLogicExpression, GreaterThanOrEqualLogicExpression, LessThanLogicExpression}
 import org.apache.spark.sql.sources._
 import org.apache.spark.sql.types._
@@ -87,18 +86,6 @@ private[spark] object PredicatePushdownSupport {
 
 @InterfaceAudience.Private
 private[spark] object BooleanComparison {
-  def contains(filter: Filter): Boolean = filter match {
-    case And(left, right) => contains(left) || contains(right)
-    case Or(left, right) => contains(left) || contains(right)
-    case _ => unapply(filter).isDefined
-  }
-
-  // HBase applies the scan's version limit *after* filterCell. Even a single-version
-  // read can otherwise overwrite a matching value with an older version. Include
-  // every qualifier, but skip its older cells via INCLUDE_AND_NEXT_COL.
-  def latestVersionOnly(filter: HBaseFilter): HBaseFilter =
-    new FilterList(new ColumnPaginationFilter(Int.MaxValue, 0), filter)
-
   // Only comparisons that select exactly one of the two non-null Boolean values.
   def unapply(filter: Filter): Option[(String, Boolean)] = filter match {
     case EqualTo(attr, value: Boolean) => Some(attr -> value)
