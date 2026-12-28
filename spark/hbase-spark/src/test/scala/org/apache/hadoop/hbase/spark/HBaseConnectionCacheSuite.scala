@@ -19,7 +19,7 @@ package org.apache.hadoop.hbase.spark
 
 import java.util.concurrent.ExecutorService
 import org.apache.hadoop.conf.Configuration
-import org.apache.hadoop.hbase.TableName
+import org.apache.hadoop.hbase.{HConstants, TableName}
 import org.apache.hadoop.hbase.client.{Admin, BufferedMutator, BufferedMutatorParams, Connection, RegionLocator, Table, TableBuilder}
 import org.scalatest.FunSuite
 import scala.util.Random
@@ -64,6 +64,62 @@ class ConnectionMocker extends Connection {
 }
 
 class HBaseConnectionCacheSuite extends FunSuite with Logging {
+  for ((property, first, second) <- Seq(
+      (
+        "hbase.client.registry.impl",
+        "org.apache.hadoop.hbase.client.ZKConnectionRegistry",
+        "org.apache.hadoop.hbase.client.RpcConnectionRegistry"),
+      ("hbase.client.zookeeper.quorum", "zk-a", "zk-b"),
+      ("hbase.client.zookeeper.property.clientPort", "2181", "2182"),
+      ("hbase.client.bootstrap.servers", "rs-a:16020", "rs-b:16020"),
+      ("hbase.masters", "master-a", "master-b"),
+      ("hbase.master.port", "16000", "16001"),
+      ("hbase.master.hostname", "master-a", "master-b"),
+      ("hbase.master.dns.interface", "eth0", "eth1"),
+      ("hbase.master.dns.nameserver", "ns-a", "ns-b"),
+      ("hbase.zookeeper.quorum", "zk-a", "zk-b"),
+      ("hbase.client.instance.id", "a", "b"))) {
+    test(s"do not share connections when $property differs") {
+      val conf = new Configuration(false)
+      conf.set(HConstants.ZOOKEEPER_ZNODE_PARENT, "/connection-cache-suite")
+      conf.set(property, first)
+      val other = new Configuration(conf)
+      other.set(property, second)
+      checkConnectionReuse(conf, other)
+
+      if (property != HConstants.HBASE_CLIENT_INSTANCE_ID) {
+        conf.set(HConstants.HBASE_CLIENT_INSTANCE_ID, "shared")
+        other.set(HConstants.HBASE_CLIENT_INSTANCE_ID, "shared")
+        checkConnectionReuse(conf, other)
+      }
+    }
+  }
+
+  private def checkConnectionReuse(conf: Configuration, other: Configuration): Unit = {
+    val keys = Seq(conf, other, new Configuration(conf)).map(c => new HBaseConnectionKey(c))
+    var created = 0
+    def createConnection(): Connection = {
+      created += 1
+      new ConnectionMocker
+    }
+    val connections = keys.map(key => HBaseConnectionCache.getConnection(key, createConnection()))
+    try {
+      assert(keys.head == keys.last)
+      assert(keys.head != keys(1))
+      assert(keys.head.hashCode == keys.last.hashCode)
+      assert(connections.head.connection eq connections.last.connection)
+      assert(connections.head.connection ne connections(1).connection)
+      assert(created == 2)
+    } finally {
+      HBaseConnectionCache.connectionMap.synchronized {
+        connections.foreach(_.close())
+        keys.foreach {
+          key => HBaseConnectionCache.connectionMap.remove(key).foreach(_.connection.close())
+        }
+      }
+    }
+  }
+
   /*
    * These tests must be performed sequentially as they operate with an
    * unique running thread and resource.

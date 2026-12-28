@@ -172,6 +172,17 @@ class HBaseConnectionKey(c: Configuration) extends Logging {
     HConstants.ZOOKEEPER_QUORUM,
     HConstants.ZOOKEEPER_ZNODE_PARENT,
     HConstants.ZOOKEEPER_CLIENT_PORT,
+    HConstants.CLIENT_ZOOKEEPER_QUORUM,
+    HConstants.CLIENT_ZOOKEEPER_CLIENT_PORT,
+    // Older HBase clients do not expose constants for all registry settings.
+    "hbase.client.registry.impl",
+    "hbase.client.bootstrap.servers",
+    // RpcConnectionRegistry falls back to the master addresses when bootstrap servers are unset.
+    "hbase.masters",
+    HConstants.MASTER_PORT,
+    "hbase.master.hostname",
+    "hbase.master.dns.interface",
+    "hbase.master.dns.nameserver",
     HConstants.HBASE_CLIENT_PAUSE,
     HConstants.HBASE_CLIENT_RETRIES_NUMBER,
     HConstants.HBASE_RPC_TIMEOUT_KEY,
