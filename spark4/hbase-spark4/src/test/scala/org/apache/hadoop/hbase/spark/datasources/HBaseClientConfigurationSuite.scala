@@ -39,6 +39,7 @@ class HBaseClientConfigurationSuite extends AnyFunSuite {
   private val useContext = HBaseSparkConf.USE_HBASECONTEXT
   private val configLocation = HBaseSparkConf.HBASE_CONFIG_LOCATION
   private val instanceId = HConstants.HBASE_CLIENT_INSTANCE_ID
+  private val targetProperties = Seq(instanceId, HConstants.CLIENT_ZOOKEEPER_QUORUM)
   private val marker = "hbase.spark.test.config.marker"
   private val resource = "hbase-client-config-test.xml"
   private val splitKey = Bytes.toBytes("m")
@@ -151,35 +152,37 @@ class HBaseClientConfigurationSuite extends AnyFunSuite {
     }
   }
 
-  test("plan regions and read rows using the same application configuration") {
-    withTargets {
-      (context, session) =>
-        val scan = providerTable
-          .newScanBuilder(new CaseInsensitiveStringMap(Map(useContext -> "true").asJava))
-          .build()
-        val batch = scan.toBatch
-        val partitions = batch.planInputPartitions()
-        assert(partitions.length == 2)
-        assert(partitions.forall(_.preferredLocations().toSeq == Seq("context")))
-        val firstRange = partitions.head.asInstanceOf[HBaseInputPartition].scanRanges.head
-        assert(firstRange.upper.exists(bound => Bytes.equals(bound.b, splitKey) && !bound.inc))
+  for (property <- targetProperties) {
+    test(s"plan regions and read rows using the same application configuration ($property)") {
+      withTargets(property) {
+        (context, session) =>
+          val scan = providerTable
+            .newScanBuilder(new CaseInsensitiveStringMap(Map(useContext -> "true").asJava))
+            .build()
+          val batch = scan.toBatch
+          val partitions = batch.planInputPartitions()
+          assert(partitions.length == 2)
+          assert(partitions.forall(_.preferredLocations().toSeq == Seq("context")))
+          val firstRange = partitions.head.asInstanceOf[HBaseInputPartition].scanRanges.head
+          assert(firstRange.upper.exists(bound => Bytes.equals(bound.b, splitKey) && !bound.inc))
 
-        changeContext(context, session)
-        val reader = roundTrip(scan.toBatch.createReaderFactory()).createReader(partitions.last)
-        try {
-          assert(reader.next())
-          assert(reader.get().getUTF8String(schema.fieldIndex("value")).toString == "context")
-          assert(!reader.next())
-        } finally {
-          reader.close()
-        }
+          changeContext(property, context, session)
+          val reader = roundTrip(scan.toBatch.createReaderFactory()).createReader(partitions.last)
+          try {
+            assert(reader.next())
+            assert(reader.get().getUTF8String(schema.fieldIndex("value")).toString == "context")
+            assert(!reader.next())
+          } finally {
+            reader.close()
+          }
+      }
     }
   }
 
-  for (streaming <- Seq(false, true)) {
+  for (streaming <- Seq(false, true); property <- targetProperties) {
     val mode = if (streaming) "streaming" else "batch"
-    test(s"$mode write creates the table and puts rows using the same application configuration") {
-      withTargets {
+    test(s"$mode write creates the table and puts rows using the same configuration ($property)") {
+      withTargets(property) {
         (context, session) =>
           val builder = providerTable.newWriteBuilder(new LogicalWriteInfo {
             override def options(): CaseInsensitiveStringMap =
@@ -189,11 +192,11 @@ class HBaseClientConfigurationSuite extends AnyFunSuite {
           })
           val writer = if (streaming) {
             val write = builder.buildForStreaming()
-            changeContext(context, session)
+            changeContext(property, context, session)
             roundTrip(write.createStreamingWriterFactory(() => 1)).createWriter(0, 0L, 0L)
           } else {
             val write = builder.buildForBatch()
-            changeContext(context, session)
+            changeContext(property, context, session)
             roundTrip(write.createBatchWriterFactory(() => 1)).createWriter(0, 0L)
           }
           try {
@@ -227,9 +230,9 @@ class HBaseClientConfigurationSuite extends AnyFunSuite {
     }
   }
 
-  private def changeContext(context: Target, session: Target): Unit = {
+  private def changeContext(property: String, context: Target, session: Target): Unit = {
     LatestHBaseContextCache.latest = null
-    context.conf.set(instanceId, session.conf.get(instanceId))
+    context.conf.set(property, session.conf.get(property))
   }
 
   private def withSpark(test: SparkSession => Unit): Unit = {
@@ -250,20 +253,20 @@ class HBaseClientConfigurationSuite extends AnyFunSuite {
     }
   }
 
-  private def withTargets(test: (Target, Target) => Unit): Unit = withSpark {
+  private def withTargets(property: String)(test: (Target, Target) => Unit): Unit = withSpark {
     spark =>
       val sc = spark.sparkContext
-      sc.hadoopConfiguration.set(instanceId, UUID.randomUUID().toString)
+      sc.hadoopConfiguration.set(property, UUID.randomUUID().toString)
       val sessionConf = HBaseConfiguration.create(sc.hadoopConfiguration)
       val contextConf = new Configuration(sessionConf)
-      contextConf.set(instanceId, UUID.randomUUID().toString)
+      contextConf.set(property, UUID.randomUUID().toString)
       new HBaseContext(sc, contextConf)
       val empty = HConstants.EMPTY_BYTE_ARRAY
       val context =
         new Target(contextConf, "context", Array(empty, splitKey), Array(splitKey, empty))
       val session = new Target(sessionConf, "session", Array(empty), Array(empty))
-      context.withCachedConnection {
-        session.withCachedConnection {
+      session.withCachedConnection {
+        context.withCachedConnection {
           test(context, session)
         }
       }
@@ -326,15 +329,14 @@ class HBaseClientConfigurationSuite extends AnyFunSuite {
         }
       }
       val handle = HBaseConnectionCache.getConnection(key, connection)
-      try test
-      finally {
-        try assert(TableStub.refCount(handle) == 1)
-        finally {
-          HBaseConnectionCache.connectionMap.synchronized {
-            HBaseConnectionCache.connectionMap.remove(key)
-          }
-          connection.close()
+      try {
+        test
+        assert(TableStub.refCount(handle) == 1)
+      } finally {
+        HBaseConnectionCache.connectionMap.synchronized {
+          HBaseConnectionCache.connectionMap.remove(key)
         }
+        connection.close()
       }
     }
   }
