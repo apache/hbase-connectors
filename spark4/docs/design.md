@@ -140,6 +140,31 @@ For writes, HBaseWriteBuilder provides both batch and stream writers. Streaming 
 
 Spark 4 defines a different streaming model, labeled “Structured Streaming”, whilst Spark 3 DStream is now deprecated. Spark 3 DStream calls HBaseContext stream methods, whose implementation is simply a delegate to DStream.foreachRDD. The mutation needs to be constructed by the client application. In Spark 4, streaming is integrated through DS V2, as a declared capability in HBaseTable, and it follows the catalog based declarative approach, so that data frame columns are mapped to rowkeys/cf/qualifiers and the connector code builds the mutation internally. Most of the batched writes logic is reused through the same HBaseDataWriter class.
 
+The streaming sink matches input columns to the catalog by name before creating the table or
+starting any writers. Each row needs all row key components and at least one non-null cell.
+Omitted or null columns leave existing cells unchanged.
+
+For native numeric fields, the sink also accepts these conversions without losing numeric
+precision. As with a Spark cast, widening a FLOAT to DOUBLE can change the bit pattern of a NaN.
+
+| Input | Allowed target types |
+| --- | --- |
+| TINYINT | SMALLINT, INT, BIGINT, FLOAT, DOUBLE |
+| SMALLINT | INT, BIGINT, FLOAT, DOUBLE |
+| INT | BIGINT, DOUBLE |
+| FLOAT | DOUBLE |
+
+Other types must match the catalog, including decimal precision and scale. For Avro records,
+match the field names, order and types. The check uses the input type, so even `1L` is rejected
+for an INT key. To narrow a column, check the range and cast it explicitly before calling
+`writeStream`.
+
+**Upgrading an existing stream.** Earlier versions could write to the wrong row when the input
+and catalog types differed. For example, writing the INT value `-3` to a BIGINT row key could
+update row `4294967293`. With the same catalog, new writes go to `-3` and leave the old row untouched.
+Check affected keys against the source data before replaying a stream. The old key may also be
+a valid ID. Changing the catalog's key type can change the key bytes and does not migrate rows.
+
 ![Spark 4 DS V2 Streaming Sequence](images/spark4-dsv2-streaming-sequence.png)
 
 *Spark 4 DS V2 Streaming Sequence*

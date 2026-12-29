@@ -24,8 +24,10 @@ import org.apache.hadoop.hbase.util.Bytes
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.connector.write.{PhysicalWriteInfo, WriterCommitMessage}
 import org.apache.spark.sql.connector.write.streaming.{StreamingDataWriterFactory, StreamingWrite}
-import org.apache.spark.sql.types.StructType
+import org.apache.spark.sql.types._
 import org.apache.yetus.audience.InterfaceAudience
+import scala.collection.immutable.BitSet
+import scala.collection.mutable
 
 /**
  * This is a new class in the spark4 module. Implements StreamingWrite for the DS V2 streaming write path.
@@ -47,6 +49,7 @@ class HBaseStreamingWrite(schema: StructType, properties: Map[String, String])
     with Logging {
 
   private val catalog = HBaseTableCatalog(properties)
+  private val widenings = validateSchema()
 
   private lazy val wrappedConf =
     HBaseClientConfiguration.resolve(properties, SparkSession.active.sparkContext)
@@ -54,7 +57,7 @@ class HBaseStreamingWrite(schema: StructType, properties: Map[String, String])
   createTableIfNeeded()
 
   override def createStreamingWriterFactory(info: PhysicalWriteInfo): StreamingDataWriterFactory = {
-    new HBaseStreamingDataWriterFactory(schema, properties, catalog, wrappedConf)
+    new HBaseStreamingDataWriterFactory(schema, properties, catalog, wrappedConf, widenings)
   }
 
   override def useCommitCoordinator(): Boolean = false
@@ -62,6 +65,51 @@ class HBaseStreamingWrite(schema: StructType, properties: Map[String, String])
   override def commit(epochId: Long, messages: Array[WriterCommitMessage]): Unit = {}
 
   override def abort(epochId: Long, messages: Array[WriterCommitMessage]): Unit = {}
+
+  // Spark passes the query schema to a streaming sink without the casts it inserts for batch
+  // writes. Check the whole schema before creating the table or letting any partition issue Puts.
+  private def validateSchema(): BitSet = {
+    val table = s"${catalog.namespace}:${catalog.name}"
+    val names = mutable.Set.empty[String]
+    val widened = BitSet.newBuilder
+    schema.fields.iterator.zipWithIndex.foreach {
+      case (input, index) =>
+        val name = input.name
+        require(names.add(name), s"Duplicate input column '$name' for table '$table'")
+        val field = catalog.sMap.map.getOrElse(
+          name,
+          throw new IllegalArgumentException(s"Unknown input column '$name' for table '$table'"))
+        val from = input.dataType
+        val to = field.dt
+        // An untyped null in a non-key column is skipped by the writer.
+        val skipNull = from == NullType && !field.isRowKey
+        if (!skipNull && !DataType.equalsIgnoreNullability(from, to)) {
+          val kind = if (field.isRowKey) "row key" else "column"
+          require(
+            field.avroSchema.isEmpty && canWiden(from, to),
+            s"Cannot write ${from.sql} to $kind '$name' of type ${to.sql} in table '$table'. " +
+              "Cast the input explicitly or check the catalog.")
+          widened += index
+        }
+    }
+    catalog.getRowKey.foreach {
+      field =>
+        require(
+          names.contains(field.colName),
+          s"Missing row key '${field.colName}' for table '$table'")
+    }
+    widened.result()
+  }
+
+  // Only allow conversions that preserve every source value. In particular, converting an
+  // INT to FLOAT or a BIGINT to DOUBLE can map distinct row keys to the same bytes.
+  private def canWiden(from: DataType, to: DataType): Boolean = (from, to) match {
+    case (ByteType, ShortType | IntegerType | LongType | FloatType | DoubleType) => true
+    case (ShortType, IntegerType | LongType | FloatType | DoubleType) => true
+    case (IntegerType, LongType | DoubleType) => true
+    case (FloatType, DoubleType) => true
+    case _ => false
+  }
 
   private def createTableIfNeeded(): Unit = {
     val numReg = properties
