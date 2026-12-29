@@ -22,6 +22,7 @@ import org.apache.spark.sql.connector.write.DataWriter
 import org.apache.spark.sql.connector.write.streaming.StreamingDataWriterFactory
 import org.apache.spark.sql.types.StructType
 import org.apache.yetus.audience.InterfaceAudience
+import scala.collection.immutable.BitSet
 
 /**
  * This is a new class in the spark4 module. Implements StreamingDataWriterFactory for the DS V2
@@ -36,13 +37,15 @@ import org.apache.yetus.audience.InterfaceAudience
  * @param properties
  * @param catalog
  * @param wrappedConf
+ * @param widenings input ordinals that need a lossless numeric conversion
  */
 @InterfaceAudience.Private
 class HBaseStreamingDataWriterFactory(
     schema: StructType,
     properties: Map[String, String],
     catalog: HBaseTableCatalog,
-    wrappedConf: SerializableConfiguration)
+    wrappedConf: SerializableConfiguration,
+    widenings: BitSet)
     extends StreamingDataWriterFactory
     with Serializable {
 
@@ -50,6 +53,6 @@ class HBaseStreamingDataWriterFactory(
       partitionId: Int,
       taskId: Long,
       epochId: Long): DataWriter[InternalRow] = {
-    new HBaseDataWriter(schema, properties, catalog, wrappedConf)
+    new HBaseDataWriter(schema, properties, catalog, wrappedConf, widenings)
   }
 }

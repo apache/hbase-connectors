@@ -27,6 +27,7 @@ import org.apache.spark.sql.catalyst.util.DateTimeUtils
 import org.apache.spark.sql.connector.write.{DataWriter, WriterCommitMessage}
 import org.apache.spark.sql.types._
 import org.apache.yetus.audience.InterfaceAudience
+import scala.collection.immutable.BitSet
 
 /**
  * This is a new class in the spark4 module. Implements DataWriter[InternalRow] for the DS V2 write path.
@@ -40,19 +41,22 @@ import org.apache.yetus.audience.InterfaceAudience
  * @param properties
  * @param catalog
  * @param wrappedConf
+ * @param widenings input ordinals validated for numeric widening by the streaming sink
  */
 @InterfaceAudience.Private
 class HBaseDataWriter(
     schema: StructType,
     properties: Map[String, String],
     catalog: HBaseTableCatalog,
-    wrappedConf: SerializableConfiguration)
+    wrappedConf: SerializableConfiguration,
+    widenings: BitSet = BitSet.empty)
     extends DataWriter[InternalRow]
     with Logging {
 
   private val tableName = TableName.valueOf(s"${catalog.namespace}:${catalog.name}")
 
   private val timestamp = properties.get(HBaseSparkConf.TIMESTAMP).map(_.toLong)
+  private val hasWidenings = widenings.nonEmpty
 
   private val rkFields = catalog.getRowKey
   private val rkIdxedFields = rkFields.map { f => (schema.fieldIndex(f.colName), f) }
@@ -160,7 +164,10 @@ class HBaseDataWriter(
   }
 
   private def getValueBytes(row: InternalRow, idx: Int, field: Field): Array[Byte] = {
-    if (field.exeSchema.isDefined) {
+    if (hasWidenings && widenings.contains(idx)) {
+      // InternalRow getters interpret the stored bits. Read the source type before converting.
+      Utils.toBytes(row.get(idx, schema(idx).dataType), field)
+    } else if (field.exeSchema.isDefined) {
       val value = field.dt match {
         case st: StructType => row.getStruct(idx, st.length)
         case _ => row.get(idx, field.dt)

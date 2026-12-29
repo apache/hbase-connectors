@@ -20,17 +20,17 @@ package org.apache.hadoop.hbase.spark.datasources
 import java.io.{File, FileOutputStream}
 import java.nio.file.Files
 import java.sql.{Date, Timestamp}
-import java.util.TimeZone
+import java.util.{TimeZone, UUID}
 import org.apache.avro.Schema
 import org.apache.avro.generic.GenericData
 import org.apache.hadoop.hbase.{HBaseTestingUtility, TableName}
 import org.apache.hadoop.hbase.client.{ColumnFamilyDescriptorBuilder, ConnectionFactory, Delete, Get, Put, Scan, Table, TableDescriptorBuilder}
 import org.apache.hadoop.hbase.spark.{AvroSerdes, HBaseContext, LatestHBaseContextCache, Logging}
 import org.apache.hadoop.hbase.util.Bytes
-import org.apache.spark.sql.{Row, SparkSession}
+import org.apache.spark.sql.{DataFrame, Row, SparkSession}
 import org.apache.spark.sql.execution.streaming.MemoryStream
 import org.apache.spark.sql.sources.{And, EqualTo, Filter, Not, Or}
-import org.apache.spark.sql.streaming.Trigger
+import org.apache.spark.sql.streaming.{StreamingQueryException, Trigger}
 import org.apache.spark.sql.types.{BinaryType, BooleanType, DateType, IntegerType, StringType, StructField}
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.types.TimestampType
@@ -1350,6 +1350,102 @@ class HBaseTableProviderSuite extends AnyFunSuite with BeforeAndAfterAll with Lo
     assert(result.length == 1)
     assert(result(0).getAs[String]("name") == "Nora-Updated")
     assert(result(0).getAs[String]("age") == "31")
+  }
+
+  private def writeStream(df: DataFrame, options: Map[String, String]): Unit = {
+    val checkpoint = TEST_UTIL.getDataTestDir(UUID.randomUUID().toString)
+    df.writeStream
+      .format("hbase")
+      .options(options)
+      .option(HBaseSparkConf.HBASE_CONFIG_LOCATION, configFile.getAbsolutePath)
+      .option(HBaseSparkConf.BULKGET_SIZE, "1")
+      .option("checkpointLocation", checkpoint.toString)
+      .trigger(Trigger.AvailableNow())
+      .start()
+      .awaitTermination()
+  }
+
+  test("HBASE-30753 rejects narrowing before a stream can overwrite an existing row") {
+    val ss = spark
+    import ss.implicits._
+    implicit val sqlCtx = spark.sqlContext
+    val name = TableName.valueOf("stream_int_key")
+    val options = Map(
+      HBaseTableCatalog.TABLE_KEY -> name.getNameAsString,
+      HBaseTableCatalog.SCHEMA_COLUMNS_MAPPING_KEY -> "k INT :key, v STRING cf:v")
+    val key = Bytes.toBytes(1)
+    val family = Bytes.toBytes(columnFamily)
+    val qualifier = Bytes.toBytes("v")
+    Using.resource(TEST_UTIL.createTable(name, family)) {
+      table =>
+        table.put(new Put(key).addColumn(family, qualifier, Bytes.toBytes("one")))
+        val region = TEST_UTIL.getMiniHBaseCluster.getRegions(name).get(0)
+        val writes = region.getWriteRequestsCount
+        assert(writes > 0)
+        for (id <- Seq(4294967297L, 1L)) {
+          val input = MemoryStream[(Long, String)]
+          input.addData((id, "two"), (2L, "extra"))
+          val error = intercept[StreamingQueryException] {
+            writeStream(input.toDF().toDF("k", "v").repartition(2), options)
+          }
+          assert(error.getMessage.contains("Cannot write BIGINT to row key 'k' of type INT"))
+          assert(region.getWriteRequestsCount == writes)
+          val result = table.get(new Get(key))
+          assert(Bytes.toString(result.getValue(family, qualifier)) == "one")
+          assertSingleRow(table, key, "v", "one")
+        }
+    }
+  }
+
+  test("HBASE-30753 rejects an incompatible value before creating the table") {
+    val ss = spark
+    import ss.implicits._
+    implicit val sqlCtx = spark.sqlContext
+    val name = TableName.valueOf("stream_invalid_value")
+    val options = Map(
+      HBaseTableCatalog.TABLE_KEY -> name.getNameAsString,
+      HBaseTableCatalog.SCHEMA_COLUMNS_MAPPING_KEY -> "k STRING :key, v INT cf:v",
+      HBaseTableCatalog.newTable -> "4")
+    val input = MemoryStream[(String, Float)]
+    input.addData(("a", 1.5f))
+    val error = intercept[StreamingQueryException] {
+      writeStream(input.toDF().toDF("k", "v"), options)
+    }
+    assert(error.getMessage.contains("Cannot write FLOAT to column 'v' of type INT"))
+    assert(!TEST_UTIL.getAdmin.tableExists(name))
+  }
+
+  test("HBASE-30753 widens reordered numeric fields and preserves the DATE between them") {
+    val ss = spark
+    import ss.implicits._
+    implicit val sqlCtx = spark.sqlContext
+    val name = TableName.valueOf("stream_long_key")
+    val json = s"""{
+      |"table":{"name":"${name.getNameAsString}"},
+      |"rowkey":"id",
+      |"columns":{
+      |"k":{"cf":"rowkey","col":"id","type":"bigint"},
+      |"v":{"cf":"cf","col":"v","type":"double"},
+      |"day":{"cf":"cf","col":"day","type":"date"},
+      |"other":{"cf":"cf","col":"other","type":"string"}
+      |}}""".stripMargin
+    val day = Date.valueOf("2024-02-29")
+    val input = MemoryStream[(Float, Date, Int)]
+    input.addData((1.5f, day, -3))
+    val family = Bytes.toBytes(columnFamily)
+    Using.resource(TEST_UTIL.createTable(name, family)) {
+      table =>
+        writeStream(input.toDF().toDF("v", "day", "k"), Map("catalog" -> json))
+        Using.resource(table.getScanner(new Scan())) {
+          scanner =>
+            val row = scanner.next()
+            assert(row.getRow.sameElements(Bytes.toBytes(-3L)))
+            assert(row.getValue(family, Bytes.toBytes("v")).sameElements(Bytes.toBytes(1.5d)))
+            val dayBytes = row.getValue(family, Bytes.toBytes("day"))
+            assert(dayBytes.sameElements(Bytes.toBytes(day.getTime)))
+            assert(scanner.next() == null)
+        }
+    }
   }
 
   // --- Avro schema field tests ---
