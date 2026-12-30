@@ -143,6 +143,25 @@ class HBaseContextSuite extends AnyFunSuite with BeforeAndAfterAll with Logging 
     assert(results.contains("row5=value5"))
   }
 
+  test("hbaseRDD preserves row keys when cached") {
+    val expected = Seq("row1", "row2", "row3")
+    val scan = new Scan().withStopRow(Bytes.toBytes("row4"))
+    val cached = hbaseContext.hbaseRDD(TableName.valueOf(tableName), scan).cache()
+    try {
+      assert(cached.count() == 3)
+      val rows = cached
+        .map {
+          case (key, result) =>
+            (Bytes.toString(key.copyBytes()), Bytes.toString(result.getRow))
+        }
+        .collect()
+        .sorted
+      assert(rows.toSeq == expected.map(key => (key, key)))
+    } finally {
+      cached.unpersist(blocking = true)
+    }
+  }
+
   test("hbaseRDD raw scan returns correct results with start/stop row") {
     val scan = new Scan()
     scan.withStartRow(Bytes.toBytes("row2"))

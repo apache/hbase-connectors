@@ -43,6 +43,7 @@ import org.apache.hadoop.hbase.client.RegionLocator;
 import org.apache.hadoop.hbase.client.Result;
 import org.apache.hadoop.hbase.client.Scan;
 import org.apache.hadoop.hbase.client.Table;
+import org.apache.hadoop.hbase.io.ImmutableBytesWritable;
 import org.apache.hadoop.hbase.io.encoding.DataBlockEncoding;
 import org.apache.hadoop.hbase.io.hfile.CacheConfig;
 import org.apache.hadoop.hbase.io.hfile.HFile;
@@ -179,6 +180,18 @@ public class TestJavaHBaseContext {
     List<String> values = new ArrayList<>(rows.collect());
     Collections.sort(values);
     Assert.assertEquals(Arrays.asList("2=value2", "3=value3", "4=value4"), values);
+  }
+
+  @Test
+  public void testBufferedScanKeys() throws Exception {
+    seedRows();
+    JavaRDD<ImmutableBytesWritable> keys =
+      context.hbaseRDD(tableName, new Scan(), pair -> pair._1());
+
+    // Buffer the keys in each partition before reading their bytes.
+    List<String> values =
+      keys.glom().flatMap(List::iterator).map(key -> Bytes.toString(key.copyBytes())).collect();
+    Assert.assertEquals(Arrays.asList("1", "2", "3", "4", "5"), values);
   }
 
   @Test
