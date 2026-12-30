@@ -20,6 +20,7 @@ package org.apache.hadoop.hbase.spark;
 import java.io.IOException;
 import java.io.Serializable;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -256,6 +257,19 @@ public class TestJavaHBaseContext implements Serializable {
     List<String> results = javaRdd.collect();
 
     Assert.assertEquals(results.size(), 5);
+  }
+
+  @Test
+  public void testBufferedScanKeys() throws IOException {
+    TableName name = TableName.valueOf(tableName);
+    populateTableWithMockData(TEST_UTIL.getConfiguration(), name);
+    JavaRDD<ImmutableBytesWritable> keys =
+      HBASE_CONTEXT.hbaseRDD(name, new Scan(), pair -> pair._1());
+
+    // Buffer the keys in each partition before reading their bytes.
+    List<String> values =
+      keys.glom().flatMap(List::iterator).map(key -> Bytes.toString(key.copyBytes())).collect();
+    Assert.assertEquals(Arrays.asList("1", "2", "3", "4", "5"), values);
   }
 
   private static class ScanConvertFunction

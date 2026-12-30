@@ -200,7 +200,8 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
       tableName: TableName,
       scan: Scan,
       f: ((ImmutableBytesWritable, Result)) => U): RDD[U] = {
-    applyMapFunction(buildNewHBaseRDD(tableName, scan), f)
+    // Pass f directly to Spark so it can clean closures defined in the Scala REPL.
+    scanWithIndependentKeys(tableName, scan).map(f)
   }
 
   private def buildNewHBaseRDD(
@@ -231,10 +232,12 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
       this)
   }
 
-  private def applyMapFunction[U: ClassTag](
-      rdd: RDD[(ImmutableBytesWritable, Result)],
-      f: ((ImmutableBytesWritable, Result)) => U): RDD[U] = {
-    rdd.map(f)
+  private def scanWithIndependentKeys(
+      tableName: TableName,
+      scan: Scan): RDD[(ImmutableBytesWritable, Result)] = {
+    val rdd = buildNewHBaseRDD(tableName, scan)
+    // TableRecordReaderImpl reuses the key wrapper and points it at each result's row.
+    rdd.map { case (key, result) => (new ImmutableBytesWritable(key), result) }
   }
 
   /**
@@ -245,10 +248,7 @@ class HBaseContext(@transient val sc: SparkContext, @transient val config: Confi
    * @return          RDD of (ImmutableBytesWritable, Result) pairs
    */
   def hbaseRDD(tableName: TableName, scans: Scan): RDD[(ImmutableBytesWritable, Result)] = {
-    hbaseRDD[(ImmutableBytesWritable, Result)](
-      tableName,
-      scans,
-      (r: (ImmutableBytesWritable, Result)) => r)
+    scanWithIndependentKeys(tableName, scans)
   }
 
   /**

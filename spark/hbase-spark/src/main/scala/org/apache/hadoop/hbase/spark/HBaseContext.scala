@@ -408,7 +408,13 @@ class HBaseContext(
       tableName: TableName,
       scan: Scan,
       f: ((ImmutableBytesWritable, Result)) => U): RDD[U] = {
+    // Pass f directly to Spark so it can clean closures defined in the Scala REPL.
+    scanWithIndependentKeys(tableName, scan).map(f)
+  }
 
+  private def scanWithIndependentKeys(
+      tableName: TableName,
+      scan: Scan): RDD[(ImmutableBytesWritable, Result)] = {
     val job: Job = Job.getInstance(getConf(broadcastedConf))
 
     TableMapReduceUtil.initCredentials(job)
@@ -425,13 +431,16 @@ class HBaseContext(
     UserGroupInformation.setConfiguration(sc.hadoopConfiguration)
     jobCreds.mergeAll(UserGroupInformation.getCurrentUser().getCredentials())
 
-    new NewHBaseRDD(
+    val rdd = new NewHBaseRDD(
       sc,
       classOf[TableInputFormat],
       classOf[ImmutableBytesWritable],
       classOf[Result],
       job.getConfiguration,
-      this).map(f)
+      this)
+
+    // TableRecordReaderImpl reuses the key wrapper and points it at each result's row.
+    rdd.map { case (key, result) => (new ImmutableBytesWritable(key), result) }
   }
 
   /**
@@ -443,11 +452,7 @@ class HBaseContext(
    *  @return          New RDD with results from scan
    */
   def hbaseRDD(tableName: TableName, scans: Scan): RDD[(ImmutableBytesWritable, Result)] = {
-
-    hbaseRDD[(ImmutableBytesWritable, Result)](
-      tableName,
-      scans,
-      (r: (ImmutableBytesWritable, Result)) => r)
+    scanWithIndependentKeys(tableName, scans)
   }
 
   /**

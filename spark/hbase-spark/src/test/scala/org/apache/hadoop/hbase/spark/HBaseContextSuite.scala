@@ -339,6 +339,37 @@ class HBaseContextSuite
     assert(noValueCounter == 1)
   }
 
+  test("hbaseRDD preserves row keys when cached") {
+    val expected = Seq("cached1", "cached2", "cached3")
+    val table = TEST_UTIL.getConnection.getTable(TableName.valueOf(tableName))
+    try {
+      expected.foreach {
+        key =>
+          table.put(
+            new Put(Bytes.toBytes(key))
+              .addColumn(Bytes.toBytes(columnFamily), Bytes.toBytes("a"), Bytes.toBytes(key)))
+      }
+    } finally {
+      table.close()
+    }
+
+    val scan = new Scan().setStartStopRowForPrefixScan(Bytes.toBytes("cached"))
+    val cached = hbaseContext.hbaseRDD(TableName.valueOf(tableName), scan).cache()
+    try {
+      assert(cached.count() == 3)
+      val rows = cached
+        .map {
+          case (key, result) =>
+            (Bytes.toString(key.copyBytes()), Bytes.toString(result.getRow))
+        }
+        .collect()
+        .sorted
+      assert(rows.toSeq == expected.map(key => (key, key)))
+    } finally {
+      cached.unpersist(blocking = true)
+    }
+  }
+
   test("distributedScan to test HBase client") {
     val config = TEST_UTIL.getConfiguration
     val connection = ConnectionFactory.createConnection(config)
